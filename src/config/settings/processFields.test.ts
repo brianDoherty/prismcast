@@ -30,6 +30,9 @@ describe("reactivity classification", () => {
     // Read at each launch's extension handshake, which a running browser has finished.
     [ "live", ["browser.initTimeout"] ],
 
+    // Read at each tune and each tick of the isolated browsers' pool.
+    [ "live", [ "browser.directvIsolatedStreams", "browser.directvIsolatedStreamsMax" ] ],
+
     // Read per DVR request.
     [ "live", ["channelsDvr.port"] ],
 

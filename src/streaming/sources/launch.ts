@@ -5,7 +5,7 @@
 
 import type { AttemptAnswer, AttemptEnd, AttemptLaunch, LaunchedAttempt, SourceOwner, TuneAttempt, WalkLimit, WalkStop } from "./attempt.ts";
 import { LOG, extractDomain, formatError, isGracefulShutdown } from "../../utils/index.ts";
-import { SETUP_CEILING_MS, answerNavigationLimit, hasNoClient, readProviderStreamLimit } from "../capacity.ts";
+import { SETUP_CEILING_MS, answerNavigationLimit, hasNoClient, readBrowserStreamLimit } from "../capacity.ts";
 import type { SourceAttempt, StreamRegistryEntry } from "../registry.ts";
 import { StreamSetupError, TIME_LIMIT_READING, labelTuneSource } from "../setup/setupFailure.ts";
 import { createDeliveredSizeRecorder, recordFailureAgainstSource, settleFailedAttempt } from "./results.ts";
@@ -68,7 +68,7 @@ function beginTuneAttempt(options: CompleteStreamSetupOptions, source: Nullable<
    * often PrismCast's own stream, which the walk may end once to try the source again. The provider is the one the URL this attempt tunes names, read once here
    * for the stream's whole life should the attempt play.
    */
-  const holdsOneStream = readProviderStreamLimit(extractDomain(url)) === 1;
+  const holdsOneStream = readBrowserStreamLimit(extractDomain(url)) === 1;
 
   // Factory to create the tab replacement handler. Called by setupStream after resolving the profile, allowing the handler to be created with access to all context.
   const tabReplacementFactory: TabReplacementHandlerFactory = (_, streamId, profile) => {

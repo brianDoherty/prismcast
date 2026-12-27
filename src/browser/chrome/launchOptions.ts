@@ -77,9 +77,10 @@ export function getExecutablePath(): string {
  * - Ignored default args keep Puppeteer from adding the defaults that would interfere (the automation flag, the default-apps and component-extension switches)
  * - A persistent user data directory retains cookies and login state across restarts
  * - Pipe mode provides a faster, more reliable connection than WebSocket
+ * @param profileDir - The profile directory Chrome runs on. Defaults to the shared browser's.
  * @returns Puppeteer launch options.
  */
-export function buildLaunchOptions(): LaunchOptions & { defaultViewport: null } {
+export function buildLaunchOptions(profileDir: string = getChromeDataDir(CONFIG)): LaunchOptions & { defaultViewport: null } {
 
   return {
 
@@ -193,7 +194,7 @@ export function buildLaunchOptions(): LaunchOptions & { defaultViewport: null } 
 
     // Persistent user data directory for Chrome profile. This directory stores cookies, local storage, and other session data. By persisting this across
     // restarts, sites remember login state and don't require re-authentication.
-    userDataDir: getChromeDataDir(CONFIG),
+    userDataDir: profileDir,
 
     // Chrome starts with no window, so there is no first page to wait for: the launch opens the shared window and its tab itself.
     waitForInitialPage: false

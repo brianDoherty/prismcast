@@ -6,6 +6,7 @@
 import type { Browser, Page } from "puppeteer-core";
 import { LOG, formatError, isGracefulShutdown, runOutsideStreamContext, timeoutSignal, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
 import { identifyTab, minimizeWindow, openSharedWindowTab, readWindows, unminimizeWindow } from "./tabs.ts";
+import { isIsolatedBrowser, listIsolatedBrowsers } from "../chrome/isolatedSet.ts";
 import type { CaptureExtension } from "../../capture/index.ts";
 import type { EvaluateOptions } from "../../utils/index.ts";
 import type { Nullable } from "../../types/index.ts";
@@ -13,7 +14,7 @@ import type { SharedWindowTabDeps } from "./tabs.ts";
 import { createWindowVisibilitySync } from "./windowSync.ts";
 import { getBrowserInstance } from "../chrome/browserAccess.ts";
 import { getCaptureExtension } from "../../capture/index.ts";
-import { isLoginModeActive } from "./loginMode.ts";
+import { isLoginActiveIn } from "./loginMode.ts";
 
 /* Which window is the shared one, keyed on the browser that owns it: the capture extension's id for the window, the id every read of the window and every
  * command to it goes through, and the window the open lands each tab in.
@@ -305,7 +306,7 @@ async function runSharedWindowReinstatement(browser: Browser): Promise<number | 
  */
 function isReinstatable(browser: Browser): boolean {
 
-  return !isGracefulShutdown() && (getBrowserInstance() === browser);
+  return !isGracefulShutdown() && ((getBrowserInstance() === browser) || isIsolatedBrowser(browser));
 }
 
 // How a closed resting tab's successor is made: through the tab's open, which lands it in the shared window, or as a plain page, wherever Chrome puts it.
@@ -514,31 +515,63 @@ export const SHARED_WINDOW_TOPOLOGY: SharedWindowTabDeps = { resolveWindow: reso
  * setLoginDeps call in browserAdapter.ts's module body reads that function whatever order the modules evaluate in, where a bare exported const could leave the
  * reader in the temporal dead zone.
  */
-const windowVisibilitySync = createWindowVisibilitySync<SharedWindowHandle>({
+const windowVisibilitySync = createBrowserWindowSync(getBrowserInstance, () => isLoginActiveIn(null));
 
-  isLoginModeActive,
-  isShuttingDown: isGracefulShutdown,
-  minimize: async ({ browser, windowId }: SharedWindowHandle): Promise<void> => lookAtWindows(browser, async (extension, signal) => minimizeWindow(extension,
-    windowId, signal)),
+// The same executor for each isolated browser, whose window follows the same policy: on screen for a login in that browser, and minimized otherwise.
+const isolatedWindowSyncs = new WeakMap<Browser, () => Promise<void>>();
 
-  resolveWindow: async (): Promise<Nullable<SharedWindowHandle>> => {
+/**
+ * Builds the executor of one browser's shared window.
+ * @param readBrowser - Answers the browser at each pass, or null when none is ready.
+ * @param isLoginActive - Reads whether a login is active in that browser.
+ * @returns The executor.
+ */
+function createBrowserWindowSync(readBrowser: () => Nullable<Browser>, isLoginActive: () => boolean): () => Promise<void> {
 
-    const browser = getBrowserInstance();
+  return createWindowVisibilitySync<SharedWindowHandle>({
 
-    if(!browser?.connected) {
+    isLoginModeActive: isLoginActive,
+    isShuttingDown: isGracefulShutdown,
+    minimize: async ({ browser, windowId }: SharedWindowHandle): Promise<void> => lookAtWindows(browser, async (extension, signal) => minimizeWindow(extension,
+      windowId, signal)),
 
-      return null;
-    }
+    resolveWindow: async (): Promise<Nullable<SharedWindowHandle>> => {
 
-    ensureRestingTab(browser);
+      const browser = readBrowser();
 
-    const windowId = sharedWindowIds.get(browser);
+      if(!browser?.connected) {
 
-    return (windowId === undefined) ? null : { browser, windowId };
-  },
-  unminimize: async ({ browser, windowId }: SharedWindowHandle): Promise<void> => lookAtWindows(browser, async (extension, signal) => unminimizeWindow(extension,
-    windowId, signal))
-});
+        return null;
+      }
+
+      ensureRestingTab(browser);
+
+      const windowId = sharedWindowIds.get(browser);
+
+      return (windowId === undefined) ? null : { browser, windowId };
+    },
+    unminimize: async ({ browser, windowId }: SharedWindowHandle): Promise<void> => lookAtWindows(browser, async (extension, signal) => unminimizeWindow(extension,
+      windowId, signal))
+  });
+}
+
+/**
+ * Answers an isolated browser's window executor, building it at the first ask.
+ * @param browser - The isolated browser.
+ * @returns The executor.
+ */
+function isolatedWindowSync(browser: Browser): () => Promise<void> {
+
+  let sync = isolatedWindowSyncs.get(browser);
+
+  if(!sync) {
+
+    sync = createBrowserWindowSync(() => (isIsolatedBrowser(browser) ? browser : null), () => isLoginActiveIn(browser));
+    isolatedWindowSyncs.set(browser, sync);
+  }
+
+  return sync;
+}
 
 /**
  * Brings the shared browser window into agreement with the visibility policy. This is the one entry point every layer uses - streaming, recovery, login and
@@ -548,7 +581,7 @@ const windowVisibilitySync = createWindowVisibilitySync<SharedWindowHandle>({
  */
 export async function syncWindowVisibility(): Promise<void> {
 
-  return windowVisibilitySync();
+  await Promise.all([ windowVisibilitySync(), ...listIsolatedBrowsers().map(async (browser) => isolatedWindowSync(browser)()) ]);
 }
 
 /**

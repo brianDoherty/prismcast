@@ -21,6 +21,13 @@ import type { VIDEO_BITRATE_MODES } from "./config.shared.ts";
  */
 export interface BrowserConfig {
 
+  // Whether DirecTV Stream's streams may each run in a browser of their own. DirecTV Stream plays one stream among all the tabs of a Chrome profile, so playing
+  // several at once takes a profile, and a Chrome, for each. The additional browsers run only while they are needed, with one kept warm for the next stream.
+  directvIsolatedStreams: boolean;
+
+  // How many DirecTV streams can play at once while the setting above is on, the one in the shared browser included.
+  directvIsolatedStreamsMax: number;
+
   // Path to the Chrome executable. When null, the application searches common installation paths across macOS, Linux, and Windows. Setting this explicitly is
   // useful in containerized environments or when multiple browser versions are installed.
   executablePath: Nullable<string>;

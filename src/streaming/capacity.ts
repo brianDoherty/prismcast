@@ -12,6 +12,7 @@ import type { StreamRegistryEntry } from "./registry.ts";
 import { emitCurrentSystemStatus } from "./systemStatus.ts";
 import { getProviderForDomain } from "../browser/tuning/channelSelection.ts";
 import { getStreamClock } from "./streamClock.ts";
+import { readIsolatedCapacity } from "../browser/chrome/isolatedPool.ts";
 import { recordStreamLimit } from "../config/services/demotion.ts";
 import { terminateStream } from "./lifecycle.ts";
 
@@ -117,6 +118,17 @@ function holdsServiceSlot(stream: StreamRegistryEntry, domain: string): boolean 
  * @returns The declared limit, or undefined when the service declares none.
  */
 export function readProviderStreamLimit(domain: string): number | undefined {
+
+  return readIsolatedCapacity(domain) ?? readBrowserStreamLimit(domain);
+}
+
+/**
+ * Reads the streams a domain's service plays at once in one browser, which is its declared limit whether or not its streams are isolated. A stream's own tab
+ * replacement opens its tab in the browser the stream plays in, so it reads this limit rather than the service's.
+ * @param domain - The service's domain.
+ * @returns The declared limit, or undefined when the service declares none.
+ */
+export function readBrowserStreamLimit(domain: string): number | undefined {
 
   return getProviderForDomain(domain)?.streamLimit?.known;
 }

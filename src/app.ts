@@ -12,12 +12,17 @@ import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, get
   setConsoleLogging, setUpdateCheckObserver, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
 import { applyServiceOrderPicks, checkLinkedSites, requestLoginCheck, resumeRequestedReads, startPrecaching } from "./browser/background/precaching.ts";
 import { armSessionRenewal, resumeSessionRenewal } from "./browser/background/sessionRenewal.ts";
+import { carryOnOwnSession, requestCookieCarry, startCookieCarrying, stopCookieCarrying } from "./browser/chrome/cookieCarry.ts";
+import { checkIsolatedSignIn, closeIsolatedBrowser, copyIsolatedProfile, launchIsolatedBrowser, loadIsolatedRecords, saveIsolatedRecords,
+  seedIsolatedProfiles } from "./browser/chrome/isolatedLaunch.ts";
 import { cleanupIdleStreams, serviceStreamReader } from "./streaming/capacity.ts";
 import { clearStreamLimits, setServiceStreamReader } from "./config/services/demotion.ts";
 import { createBrowserAdapter, defaultBrowserAdapterPorts } from "./browser/chrome/browserAdapter.ts";
+import { createIsolatedPool, getIsolatedPool, installIsolatedPool } from "./browser/chrome/isolatedPool.ts";
 import { ensureAllMigrated, snapshotAllForRelease } from "./config/persistence.ts";
 import { ensureDataDirectory, getDebugEnv, getLogFilePath } from "./config/paths.ts";
 import { ensureLearnedPrerollVariants, generatePreroll } from "./streaming/packaging/preroll.ts";
+import { getAllStreams, getStream } from "./streaming/registry.ts";
 import { getBrowserInstance, getCurrentBrowser, installBrowserAdapter } from "./browser/chrome/browserAccess.ts";
 import { initializeFileLogger, setMaxLogSize } from "./utils/logging/fileLogger.ts";
 import { initializeUserChannels, setChannelsWriteObserver } from "./config/channels/store/loadedChannels.ts";
@@ -29,7 +34,6 @@ import { installTvEverywhereLoginTrigger, noteTvEverywhereLoginWindowEnd, retryT
   setTvEverywhereLoginStopObserver } from "./browser/background/tvEverywhereLogin.ts";
 import { isLoginOnScreen, setLoginModeEndObserver } from "./browser/window/loginMode.ts";
 import { recheckCaptureCapability, verifyCaptureSystem } from "./streaming/setup/captureProbe.ts";
-import { requestCookieCarry, startCookieCarrying, stopCookieCarrying } from "./browser/chrome/cookieCarry.ts";
 import { runExitSequence, setBackgroundServices, setMainServer } from "./exitSequence.ts";
 import { setAutomaticLoginCheckObserver, setLoginCheckObserver } from "./browser/background/loginCheck/providerCheck.ts";
 import { setAutomaticLoginListObserver, setServiceOrderObserver } from "./config/services/services.ts";
@@ -46,7 +50,6 @@ import { attachCdpUpgradeHandler } from "./routes/endpoints/cdp.ts";
 import { claimInstanceSlot } from "./instanceSlot.ts";
 import compression from "compression";
 import express from "express";
-import { getAllStreams } from "./streaming/registry.ts";
 import { getDefinedSourceKeys } from "./config/channels/userChannels.ts";
 import { installHealthBridge } from "./routes/config/channels/healthBridge.ts";
 import { installRequestPipeline } from "./routes/http/requestPipeline.ts";
@@ -502,6 +505,9 @@ function startBackgroundServices(backgroundServices: AsyncDisposableStack): void
   startCookieCarrying({ clock: systemClock, getAllStreams, getBrowserInstance, isGracefulShutdown, isLoginOnScreen });
   backgroundServices.defer(stopCookieCarrying);
 
+  getIsolatedPool()?.start();
+  backgroundServices.defer((): void => { getIsolatedPool()?.stop(); });
+
   startIdleCleanup();
   backgroundServices.defer(stopIdleCleanup);
 
@@ -923,6 +929,36 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
     }
   }));
 
+  /* Install the isolated browsers' pool beside it, over the same capture probe and stream terminator. The pool launches nothing here: it opens a browser once a
+   * DirecTV stream takes the shared one, and only while its setting is on.
+   */
+  installIsolatedPool(createIsolatedPool({
+
+    carryCookies: async (browser) => carryOnOwnSession(browser, systemClock),
+    checkSignIn: async (browser, signal) => checkIsolatedSignIn(browser, signal, systemClock),
+    clock: systemClock,
+    close: async (browser, number) => closeIsolatedBrowser(browser, number, systemClock),
+    copyProfile: copyIsolatedProfile,
+    getSharedBrowser: getBrowserInstance,
+    getStreams: getAllStreams,
+    isLoginOnScreen,
+    isShuttingDown: isGracefulShutdown,
+    launch: async (number, { onDisconnect, onImpaired }) => launchIsolatedBrowser({ captureProbe: verifyCaptureSystem, clock: systemClock, number, onDisconnect,
+      onImpaired }),
+    loadRecords: loadIsolatedRecords,
+    readSettings: () => ({ enabled: CONFIG.browser.directvIsolatedStreams, max: CONFIG.browser.directvIsolatedStreamsMax }),
+    saveRecords: saveIsolatedRecords,
+    terminateStream: (stream, reason) => {
+
+      const entry = getStream(stream.id);
+
+      if(entry) {
+
+        terminateStream(entry.id, entry.info.storeKey, reason);
+      }
+    }
+  }));
+
   // Run the cross-store consistency probe now that every store is loaded. It logs each foreign-key-style inconsistency spanning multiple stores that an operator
   // must act on, such as a variant whose canonical is missing, and changes nothing. Errors do not block startup.
   await runConsistencyProbeAtStartup();
@@ -931,6 +967,12 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   loadResumeState(systemClock.now());
 
   killStaleChrome();
+
+  // With no Chrome running, the isolated browsers that lack a sign-in take the shared browser's, and the pool checks each before a stream uses it.
+  for(const number of seedIsolatedProfiles()) {
+
+    getIsolatedPool()?.requestCheck(number);
+  }
 
   // Warm up the browser. getCurrentBrowser() launches Chrome through the capture-readiness supervisor, whose launch gate runs the real capture probe (the
   // capability tier) at every launch - including this one. So a successful warm-up already means capture is verified. A browser that cannot capture rejects the

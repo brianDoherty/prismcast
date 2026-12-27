@@ -30,6 +30,7 @@ import { clearPageTracking } from "../window/managedPages.ts";
 import { createBrowserSupervisor } from "./browserSupervisor.ts";
 import { emitCurrentSystemStatus } from "../../streaming/systemStatus.ts";
 import { getChromeDataDir } from "../../config/paths.ts";
+import { holdsIsolatedBrowser } from "./isolatedPool.ts";
 import { installStrayOpenTabReaper } from "../window/tabs.ts";
 import { launch } from "puppeteer-core";
 import { launchWithCaptureExtension } from "../../capture/index.ts";
@@ -360,7 +361,8 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
      * path does. Kept even during graceful shutdown as a defensive measure - termination is safe to call more than once, so streams the caller already tore down
      * leave this a harmless pass over an empty array.
      */
-    const activeStreams = getAllStreams();
+    // A stream in an isolated browser plays on, because that browser is still running.
+    const activeStreams = getAllStreams().filter((stream) => isGracefulShutdown() || !holdsIsolatedBrowser(stream.streamIdStr));
 
     for(const streamInfo of activeStreams) {
 

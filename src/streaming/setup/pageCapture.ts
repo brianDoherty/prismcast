@@ -11,6 +11,7 @@ import { MICROSECONDS_PER_SECOND, noteClassifiedCaptureFailure } from "./capture
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../../types/index.ts";
 import { SHARED_WINDOW_TOPOLOGY, syncWindowVisibility } from "../../browser/window/sharedWindow.ts";
 import { STREAM_INIT_TIMEOUT_MESSAGE, captureLock, retireRawStream } from "./captureTurn.ts";
+import { acquireStreamBrowser, noteIsolatedBrowserImpaired, settleStreamBrowser } from "../../browser/chrome/isolatedPool.ts";
 import { computeDirectTuneKind, establishChannelPlayback, establishmentBudgetMs } from "./channelPlayback.ts";
 import { emulateCaptureSurface, installActivationHeal, reaffirmCaptureSurface } from "../../browser/window/surfaceEmulation.ts";
 import { frameRateFloorFor, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "../codec.ts";
@@ -282,8 +283,14 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
 
   try {
 
-    return await establishPageWithCapture(options, deps, answered);
+    const result = await establishPageWithCapture(options, deps, answered);
+
+    settleStreamBrowser(options.url, true);
+
+    return result;
   } catch(error) {
+
+    settleStreamBrowser(options.url, false);
 
     /* Every other failure is handed to the verdict here, once, whatever step raised it. The closed-page and refusal re-entries run inside the establishment rather
      * than through this function, so a re-entry's failure reaches this catch as its own and no other, and nothing is offered twice. The stream's own termination
@@ -328,7 +335,7 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
    * not in. The tab arrives unselected, so a user working in another tab is never moved out of it, and with no opener, so its renderer is its own. A stream terminated
    * while the browser was being acquired opens no tab.
    */
-  const browser = await deps.getCurrentBrowser("capture");
+  const browser = await acquireStreamBrowser(options.url, async () => deps.getCurrentBrowser("capture"));
 
   options.signal.throwIfAborted();
 
@@ -448,7 +455,10 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
        */
       onWedge: (): void => {
 
-        void noteBrowserCaptureImpaired(browser, "capture initialization wedged past the recovery bound");
+        if(!noteIsolatedBrowserImpaired(browser, "capture initialization wedged past the recovery bound")) {
+
+          void noteBrowserCaptureImpaired(browser, "capture initialization wedged past the recovery bound");
+        }
       },
       turnWaitMs: CONFIG.streaming.navigationTimeout
     });
@@ -506,7 +516,9 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
       // The verdict this waits on is the refusal's hand-off, so the refusal is recorded as answered, and a rethrow of it below takes no second one.
       answered.add(error);
 
-      const verdict = await waitWithSignal(deps.awaitCaptureVerdict(error), options.signal);
+      // An isolated browser that refused a capture is relaunched by the re-entry's own acquisition, so it needs no verdict, which would read the shared browser.
+      const verdict: Nullable<CaptureProbeOutcome> = noteIsolatedBrowserImpaired(browser, "Chrome refused a capture start") ?
+        { kind: "failed", reason: "Chrome refused a capture start" } : await waitWithSignal(deps.awaitCaptureVerdict(error), options.signal);
 
       // No published browser, or a probe that never obtained its turn: neither is evidence about the browser, so there is nothing a second establishment would
       // be starting from. The refusal travels as the tune's own failure.

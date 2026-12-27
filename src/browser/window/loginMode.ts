@@ -58,6 +58,20 @@ type LoginState =
 // Where login mode is in its lifecycle. Only transition() assigns it, which is what gives the countdown a single owner.
 let state: LoginState = { kind: "idle" };
 
+/**
+ * An isolated browser a login opens in, in place of the shared one.
+ */
+export interface IsolatedLogin {
+
+  readonly browser: Browser;
+
+  // Told once the login has ended, in place of the login-end observer, whose checks read the shared browser.
+  readonly onEnded: () => void;
+}
+
+// The isolated browser the latest login was started in, or null when it was started in the shared one. Read only while login mode is not idle.
+let isolatedLogin: Nullable<IsolatedLogin> = null;
+
 // The answer of a start whose claim was withdrawn, by an end or a browser-loss clear, before its tab finished opening. The start closes the tab it opened and gives
 // this answer however its own await settled, because the withdrawal has already decided the start's outcome.
 const LOGIN_WITHDRAWN_ERROR = "The login page closed before it finished opening. Try logging in again.";
@@ -234,9 +248,11 @@ async function withdrawnStart(page: Nullable<Page>): Promise<{ error: string; su
  * login-end observer.
  * @param url - The URL to navigate to for authentication.
  * @param service - The service tag a login by service is opened for, or null for a login by channel or by URL.
+ * @param isolated - The isolated browser to open the login in, or null for the shared one.
  * @returns Object indicating success or failure with optional error message.
  */
-export async function startLoginMode(url: string, service: Nullable<string> = null): Promise<{ error?: string; success: boolean }> {
+export async function startLoginMode(url: string, service: Nullable<string> = null,
+  isolated: Nullable<IsolatedLogin> = null): Promise<{ error?: string; success: boolean }> {
 
   // A start already opening its tab holds login mode as surely as an active session does, so any state but idle refuses this one.
   if(state.kind !== "idle") {
@@ -245,7 +261,7 @@ export async function startLoginMode(url: string, service: Nullable<string> = nu
   }
 
   // Ensure browser is available.
-  const browser = loginDeps?.getBrowserInstance() ?? null;
+  const browser = isolated?.browser ?? loginDeps?.getBrowserInstance() ?? null;
 
   if(!loginDeps || !browser?.connected) {
 
@@ -253,6 +269,8 @@ export async function startLoginMode(url: string, service: Nullable<string> = nu
   }
 
   // Claim login mode before the first await, so a start arriving during this one's awaits finds it taken. The claim holds no tab until the browser hands one over.
+  isolatedLogin = isolated;
+
   let claim: LoginState = { kind: "opening", page: null };
   let page: Nullable<Page> = null;
 
@@ -399,6 +417,7 @@ export async function endLoginMode(): Promise<void> {
    * start made after it, are never undone.
    */
   const closing: LoginState = { kind: "closing" };
+  const isolated = isolatedLogin;
 
   transition(closing);
 
@@ -407,9 +426,9 @@ export async function endLoginMode(): Promise<void> {
     await boundedWait(closeLoginPage(ended.page), LOGIN_CLOSE_BOUND_MS, { clock: loginClock() });
 
     // Settle the browser window against the policy, which reads the session as over.
-    if(loginDeps?.getBrowserInstance()?.connected) {
+    if(isolated ? isolated.browser.connected : loginDeps?.getBrowserInstance()?.connected) {
 
-      await loginDeps.syncWindowVisibility();
+      await loginDeps?.syncWindowVisibility();
     }
   } finally {
 
@@ -423,7 +442,14 @@ export async function endLoginMode(): Promise<void> {
 
   // Notify the login-end observer with the ended session's service and URL, read from the active session this end captured before it entered closing, since
   // the closing state carries neither. Fire-and-forget: a throwing observer is contained so it cannot break login teardown.
-  tellObserver("login-end", loginModeEndObserver, { service: ended.service, url: ended.url });
+  // An isolated browser's login is its pool's to check, because the observer's checks read the shared browser.
+  if(isolated) {
+
+    tellObserver("login-end", isolated.onEnded);
+  } else {
+
+    tellObserver("login-end", loginModeEndObserver, { service: ended.service, url: ended.url });
+  }
 
   /* A marked browser's idle relaunch skips while a login session is active, so the session's end is the earliest moment it can run. It runs once the end's
    * closing state has given way, to idle or to a state set meanwhile, as the observer does, so the relaunch's own login guard never meets this session.
@@ -440,6 +466,16 @@ export async function endLoginMode(): Promise<void> {
 export function isLoginModeActive(): boolean {
 
   return state.kind === "active";
+}
+
+/**
+ * Returns whether a login session is active in one browser, which is what puts that browser's window on screen and no other's.
+ * @param browser - The browser asked about, or null for the shared one.
+ * @returns True while the active session's tab is in that browser.
+ */
+export function isLoginActiveIn(browser: Nullable<Browser>): boolean {
+
+  return isLoginModeActive() && ((isolatedLogin?.browser ?? null) === browser);
 }
 
 /**

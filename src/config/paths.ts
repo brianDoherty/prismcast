@@ -353,6 +353,49 @@ export function getChromeDataDir(config: Config): string {
   return config.paths.chromeDataDir ?? path.join(getDataDir(), "chromedata");
 }
 
+// What an isolated browser's profile directory adds to the shared browser's, ahead of the browser's number.
+const ISOLATED_PROFILE_SUFFIX = "-directv-";
+
+/**
+ * Returns the profile directory of an isolated browser, beside the shared browser's own.
+ * @param config - The application configuration.
+ * @param number - The browser's number, 2 or higher.
+ * @returns The absolute path to the profile directory.
+ */
+export function getIsolatedProfileDir(config: Config, number: number): string {
+
+  return getChromeDataDir(config) + ISOLATED_PROFILE_SUFFIX + String(number);
+}
+
+/**
+ * Lists the profile directories of isolated browsers that exist on disk, whatever the settings now allow, so a Chrome left on one is found.
+ * @param config - The application configuration.
+ * @returns The absolute paths, empty when there are none or the directory that would hold them cannot be read.
+ */
+export function listIsolatedProfileDirs(config: Config): string[] {
+
+  const shared = getChromeDataDir(config);
+  const parent = path.dirname(shared);
+  const prefix = path.basename(shared) + ISOLATED_PROFILE_SUFFIX;
+
+  try {
+
+    return fs.readdirSync(parent).filter((name) => name.startsWith(prefix) && /^\d+$/.test(name.slice(prefix.length))).map((name) => path.join(parent, name));
+  } catch {
+
+    return [];
+  }
+}
+
+/**
+ * Returns the path of the file that keeps what was last read of each isolated browser's sign-in.
+ * @returns The absolute path to isolated-browsers.json.
+ */
+export function getIsolatedBrowsersFilePath(): string {
+
+  return path.join(getDataDir(), "isolated-browsers.json");
+}
+
 /**
  * Returns the default log file path inside the data directory. The configured path's fallback and the startup path both resolve to this expression, so the
  * default location is written once.
