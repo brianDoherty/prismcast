@@ -384,8 +384,6 @@ The container accepts environment variables for both the virtual display and Pri
 | `PORT` | 5589 | HTTP server port |
 | `HOST` | 0.0.0.0 | HTTP server bind address |
 | `CHROME_BIN` | (auto) | Path to Chrome executable |
-| `DIRECTV_ISOLATED_STREAMS` | false | Play several DirecTV Stream channels at once, each in a Chrome of its own |
-| `DIRECTV_ISOLATED_STREAMS_MAX` | 3 | The most DirecTV Stream channels that can play at once while isolated browsers are on |
 | `QUALITY_PRESET` | 720p-high | Video quality: 480p, 720p, 720p-high, 1080p, 1080p-high, 4k |
 | `CAPTURE_AT_PRESET` | false | Always capture at the quality preset's resolution instead of the resolution each channel delivers |
 | `VIDEO_BITRATE` | 12000000 | Video bitrate in bps |

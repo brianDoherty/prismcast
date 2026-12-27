@@ -12,7 +12,6 @@ import { setupConfigEndpoint } from "./config/setup.ts";
 import { setupDebugEndpoint } from "./endpoints/debug.ts";
 import { setupHLSRoutes } from "./endpoints/hls.ts";
 import { setupHealthEndpoint } from "./endpoints/health.ts";
-import { setupIsolatedBrowsersEndpoint } from "./endpoints/isolatedBrowsers.ts";
 import { setupLogsEndpoint } from "./endpoints/logs.ts";
 import { setupMpegTsRoutes } from "./endpoints/mpegts.ts";
 import { setupPlayEndpoint } from "./endpoints/play.ts";
@@ -54,7 +53,6 @@ export function setupRoutes(app: Express): void {
   setupConfigEndpoint(app);
   setupDebugEndpoint(app);
   setupHealthEndpoint(app);
-  setupIsolatedBrowsersEndpoint(app);
   setupLogsEndpoint(app);
   setupServicesEndpoint(app);
   setupRootEndpoint(app);

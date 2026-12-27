@@ -94,8 +94,6 @@ export const DEFAULTS: Config = {
 
   browser: {
 
-    directvIsolatedStreams: false,
-    directvIsolatedStreamsMax: 3,
     executablePath: null,
     initTimeout: 15000
   },

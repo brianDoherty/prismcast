@@ -307,10 +307,6 @@ const EXCLUDED_ENDPOINTS: readonly ExclusionSpec[] = [
   { method: "GET", reason: "Static asset response. No JSON envelope to assert.", registeredPath: "/static/:token/*path" },
   { method: "GET", reason: "Static asset response. No JSON envelope to assert.", registeredPath: "/styles/:version/:name.css" },
   { method: "GET", reason: "Read-only data response (channel listing). No validation rejection path.", registeredPath: "/channels" },
-  { method: "GET", reason: "Server-rendered HTML page (DirecTV browsers). No JSON envelope.", registeredPath: "/isolated-browsers" },
-  { method: "GET", reason: "Read-only status. No validation path.", registeredPath: "/isolated-browsers/status" },
-  { method: "POST", reason: "Redirects 303 to /isolated-browsers (server-rendered form handler).", registeredPath: "/isolated-browsers/:number/login" },
-  { method: "POST", reason: "Redirects 303 to /isolated-browsers (server-rendered form handler).", registeredPath: "/isolated-browsers/done" },
   { method: "GET", reason: "Server-rendered HTML page (debug log configuration). No JSON envelope.", registeredPath: "/debug" },
   { method: "GET", reason: "Health check. No validation rejection path.", registeredPath: "/health" },
   { method: "GET", reason: "HLS playlist response (manifest content). Streaming endpoint, not an API.", registeredPath: "/hls/:name/stream.m3u8" },
@@ -706,8 +702,6 @@ const BODY_ROUTES: readonly BodyRoute[] = [
 // Every registered POST, PUT or PATCH route that reads no request body, so a request with none is no refusal there.
 const READS_NO_BODY: readonly Omit<BodyRoute, "requestPath">[] = [
 
-  { method: "POST", registeredPath: "/isolated-browsers/:number/login" },
-  { method: "POST", registeredPath: "/isolated-browsers/done" },
   { method: "POST", registeredPath: "/config/channels/:key/revert" },
   { method: "POST", registeredPath: "/config/channels/setup-completed" },
   { method: "POST", registeredPath: "/config/channels/services-prompt-closed" },

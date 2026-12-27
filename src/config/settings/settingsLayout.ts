@@ -84,13 +84,6 @@ const SETTINGS_SECTIONS: readonly { readonly displayName: string; readonly id: s
   },
   {
 
-    displayName: "DirecTV Stream browsers",
-    id: "directv-browsers",
-    paths: [ "browser.directvIsolatedStreams", "browser.directvIsolatedStreamsMax" ],
-    subtab: SETTINGS_TAB.id
-  },
-  {
-
     displayName: "Tuning a channel",
     id: "tuning",
     paths: [ "streaming.navigationTimeout", "streaming.maxNavigationRetries", "streaming.videoTimeout", "playback.channelSelectorDelay", "playback.iframeInitDelay" ],

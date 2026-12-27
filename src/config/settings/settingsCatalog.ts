@@ -93,29 +93,6 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
   browser: [
     {
 
-      description: "Play more than one DirecTV Stream channel at once, each in a Chrome of its own. DirecTV Stream plays one channel per browser. The " +
-        "additional browsers start as they are needed, with one kept ready for the next channel, and close when idle. Restart PrismCast after turning this on or " +
-        "raising the maximum, so the new browsers take the DirecTV sign-in PrismCast already has. The DirecTV browsers page at /isolated-browsers shows each one.",
-      envVar: "DIRECTV_ISOLATED_STREAMS",
-      label: "Isolated DirecTV Stream Browsers",
-      path: "browser.directvIsolatedStreams",
-      reactivity: "live",
-      type: "boolean"
-    },
-    {
-
-      dependsOn: "browser.directvIsolatedStreams",
-      description: "The most DirecTV Stream channels that can play at once. Each one after the first uses another browser.",
-      envVar: "DIRECTV_ISOLATED_STREAMS_MAX",
-      label: "Maximum DirecTV Stream Channels",
-      max: 10,
-      min: 2,
-      path: "browser.directvIsolatedStreamsMax",
-      reactivity: "live",
-      type: "integer"
-    },
-    {
-
       description: "Path to Chrome executable. Leave empty to autodetect.",
       envVar: "CHROME_BIN",
       label: "Chrome Executable Path",

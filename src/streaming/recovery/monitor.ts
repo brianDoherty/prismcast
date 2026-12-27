@@ -653,7 +653,7 @@ export function monitorPlaybackHealth(
 
   // The capture session the audio stall check last read, with the tick that first read it, which a capture whose sound has delivered no frame yet is timed from.
   // A replacement's fresh session restarts it.
-  let audioWatch: Nullable<{ readonly firstSeenAt: number; readonly session: CaptureSession }> = null;
+  let audioWatch: Nullable<{ readonly firstLagMs: number; readonly firstSeenAt: number; readonly session: CaptureSession }> = null;
 
   // Native stream health state. Only used when the stream is in native mode. Tracks segment delivery health to detect stalled streams where the service's manifest
   // stops advancing or segments stop arriving. Native recovery uses recoveryState.inProgress rather than a separate flag, since the interval callback already checks
@@ -2650,13 +2650,20 @@ export function monitorPlaybackHealth(
 
     if(session !== audioWatch?.session) {
 
-      audioWatch = (session === null) ? null : { firstSeenAt: now, session };
+      audioWatch = (session === null) ? null : { firstLagMs: segmenter?.getAudioLagMs?.() ?? 0, firstSeenAt: now, session };
     }
 
     const { audio, video } = session?.lastSampleArrivals() ?? { audio: null, video: null };
     const soundSince = audio ?? audioWatch?.firstSeenAt ?? now;
+
+    /* A capture can also deliver sound frames that never reach a segment, stamped behind the picture they arrive with, so the arrivals read healthy while every
+     * segment carries the picture alone (seen 2026-12-27, three tunes in about fifty, each silent for as long as it played). The segments tell it: their sound
+     * trails their picture by more at each boundary. The lag is read past the one the capture began with, so a lag its predecessor left behind never replaces it.
+     */
+    const lagMs = Math.max(0, (segmenter?.getAudioLagMs?.() ?? 0) - (audioWatch?.firstLagMs ?? 0));
+    const soundlessMs = Math.max(now - soundSince, lagMs);
     const soundStalled = (streamEntry !== undefined) && (segmenter !== null) && !withinRecoveryGrace && (video !== null) && ((now - video) < AUDIO_STALL_MS) &&
-      ((now - soundSince) >= AUDIO_STALL_MS);
+      (soundlessMs >= AUDIO_STALL_MS);
 
     if(!soundStalled) {
 
@@ -2666,7 +2673,7 @@ export function monitorPlaybackHealth(
     if(isHeldTabArmed()) {
 
       LOG.warn("This stream's capture has delivered no sound for %s while its picture kept arriving, so the stream is being handed to the ready tab of the " +
-        "channel's next source.", formatProseDuration(now - soundSince));
+        "channel's next source.", formatProseDuration(soundlessMs));
 
       answerReadyTabHold();
 
@@ -2685,9 +2692,9 @@ export function monitorPlaybackHealth(
     }
 
     LOG.warn("This stream's capture has delivered no sound for %s while its picture kept arriving, so its tab is being replaced with a fresh capture.",
-      formatProseDuration(now - soundSince));
+      formatProseDuration(soundlessMs));
 
-    recordFailureStart(metrics, soundSince);
+    recordFailureStart(metrics, now - soundlessMs);
 
     await executeTabReplacement("audio stall", { kind: "stuck" });
 

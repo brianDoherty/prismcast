@@ -17,8 +17,6 @@ import { normalizeStoredConfig } from "./normalize.ts";
  */
 export interface UserBrowserConfig {
 
-  directvIsolatedStreams?: boolean;
-  directvIsolatedStreamsMax?: number;
   executablePath?: Nullable<string>;
   initTimeout?: number;
 }
