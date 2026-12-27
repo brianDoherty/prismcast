@@ -219,7 +219,7 @@ let carrying = false;
  * @param clock - The time port the deadline and the carry's target run on.
  * @returns Once the carry has ended and the session has been asked to detach. It never rejects.
  */
-async function carryOnOwnSession(browser: Pick<Browser, "target">, clock: Clock): Promise<void> {
+export async function carryOnOwnSession(browser: Pick<Browser, "target">, clock: Clock): Promise<void> {
 
   const bound = timeoutSignal(COOKIE_CARRY_BOUND_MS, { clock, reason: new Error("The cookie carry ran past " + formatProseDuration(COOKIE_CARRY_BOUND_MS) + ".") });
   let opening: Promise<CDPSession> | undefined;

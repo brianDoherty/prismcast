@@ -10,8 +10,8 @@
  */
 
 import { ANCHORS_MESSAGE, RANKING_CHOICE_MESSAGE, UNHELD_CHANNEL_MESSAGE, isAnchorRecord, isRankingChoice, refuseSourceNames } from "./crud.ts";
-import type { AutomaticLoginBody, AutomaticLoginSave, AutomaticRankingBody, AutomaticRankingSave, LoginPanel, ServiceAnchorBody, ServiceAnchorSave, ServiceOrderBody,
-  ServiceOrderSave, ServicesPanelRead, SourceOrdersReset, SourceOrdersRestore } from "./service.shared.ts";
+import type { AutomaticLoginBody, AutomaticLoginSave, AutomaticRankingBody, AutomaticRankingSave, LoginPanel, SeparateProfilesBody, SeparateProfilesSave,
+  ServiceAnchorBody, ServiceAnchorSave, ServiceOrderBody, ServiceOrderSave, ServicesPanelRead, SourceOrdersReset, SourceOrdersRestore } from "./service.shared.ts";
 import type { ChannelAvailability, TuneWalk } from "../../../../config/services/services.ts";
 import { ConfigurationRejectedError, settleProcessWrites } from "../../../../config/settings/configuration.ts";
 import type { Express, Request, Response } from "express";
@@ -19,12 +19,12 @@ import { LOG, ownEntry, readTextField } from "../../../../utils/index.ts";
 import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, readRequestBody, sendErrorResponse, sendNotFoundError, sendSuccess,
   sendValidationError } from "../../http/envelope.ts";
 import type { Nullable, UntrustedBody } from "../../../../types/common.shared.ts";
+import { SEPARATE_PROFILES_LABEL, automaticLoginLabel, generateLoginPanel, generateServicesLink, generateServicesPanel } from "../servicesPanel.ts";
 import { agreeing, plural } from "../../../../utils/rules/words.shared.ts";
-import { automaticLoginLabel, generateLoginPanel, generateServicesLink, generateServicesPanel } from "../servicesPanel.ts";
 import { channelsPrevious, readSignedRecord } from "../../http/signedRecord.ts";
 import { choiceNames, getAllServiceTags, getCanonicalKey, getChannelAvailability, getChannelSource, getResolvedChannel, getServiceMeta, getServiceOrder,
-  hasOwnOrder, listChannelSources, mutateAutomaticLoginService, mutateAutomaticRanking, mutateServiceAnchor, mutateServiceOrder, offersAutomaticLogin,
-  readTuneWalk } from "../../../../config/services/services.ts";
+  hasOwnOrder, listChannelSources, mutateAutomaticLoginService, mutateAutomaticRanking, mutateSeparateProfileService, mutateServiceAnchor, mutateServiceOrder,
+  offersAutomaticLogin, readTuneWalk } from "../../../../config/services/services.ts";
 import { getChannelListing, getUserChannels } from "../../../../config/channels/userChannels.ts";
 import { mutateChannelsRecorded, restoreChannelsWrite } from "../../../../config/channels/store/undo.ts";
 import type { ChannelSourceChoice } from "../../../../types/index.ts";
@@ -32,9 +32,11 @@ import type { ChannelsWriteRecord } from "../../../../config/channels/store/writ
 import { PLAYLIST_HINT } from "../http/playlistHint.shared.ts";
 import { applySourceOrder } from "../../../../config/channels/store/storedSources.ts";
 import { buildChannelTablePatch } from "../table.ts";
+import { getIsolatedPool } from "../../../../browser/chrome/isolatedPool.ts";
 import { isDeepStrictEqual } from "node:util";
 import { isHeldChannel } from "../../../../config/channels/predefinedChannels.ts";
 import { mutateChannels } from "../../../../config/channels/store/loadedChannels.ts";
+import { offersSeparateProfiles } from "../../../../browser/tuning/channelSelection.ts";
 import { rankChannelWebsite } from "../../../../config/services/services.shared.ts";
 import { route } from "../http/handler.ts";
 
@@ -58,6 +60,7 @@ export const ANCHORED_NOT_BOOLEAN_MESSAGE = "anchored must be true or false.";
 export const ANCHOR_NEEDS_LIST_MESSAGE = "Save your order to anchor a service.";
 
 // The sentence the automatic login endpoint refuses a service with when the Services tab offers it no automatic login switch.
+export const SEPARATE_PROFILES_UNOFFERED_MESSAGE = "PrismCast offers no separate Chrome profiles for that service.";
 export const AUTOMATIC_LOGIN_UNOFFERED_MESSAGE = "PrismCast offers no automatic login for that service.";
 
 /**
@@ -423,6 +426,47 @@ export function registerServiceRoutes(app: Express): void {
       patch: buildChannelTablePatch(movedRowKeys(before)),
       persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
   }));
+
+  // POST /config/separate-profiles - Turn one service's separate Chrome profiles on or off from its switch on the Services tab.
+  app.post("/config/separate-profiles", route("save the separate Chrome profiles switch", async (req: Request, res: Response) => {
+
+    const body = readRequestBody<UntrustedBody<SeparateProfilesBody>>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
+    const { enabled } = body;
+    const service = readTextField(body.service);
+
+    if(typeof enabled !== "boolean") {
+
+      sendValidationError(res, ENABLED_NOT_BOOLEAN_MESSAGE);
+
+      return;
+    }
+
+    if(!offersSeparateProfiles(service)) {
+
+      sendValidationError(res, SEPARATE_PROFILES_UNOFFERED_MESSAGE);
+
+      return;
+    }
+
+    const { persisted } = await mutateSeparateProfileService(service, enabled);
+
+    LOG.info("%s were turned %s for %s.", SEPARATE_PROFILES_LABEL, enabled ? "on" : "off", getServiceMeta().get(service)?.displayName ?? service);
+
+    sendSuccess(res, { data: { enabled, panelHtml: generateServicesPanel(), service } satisfies SeparateProfilesSave, patch: buildChannelTablePatch([]),
+      persistenceWarning: persisted ? undefined : UNSAVED_CHANGE_WARNING });
+  }));
+
+  // GET /config/separate-profiles - Each browser of the services whose switch is on: whether it runs, its sign-ins and what it plays.
+  app.get("/config/separate-profiles", (_req: Request, res: Response): void => {
+
+    res.json({ browsers: getIsolatedPool()?.status() ?? [] });
+  });
 
   // POST /config/automatic-login - Turn one service's automatic login on or off from its switch on the Services tab. The switch saves whether or not a service
   // list is saved, and a service off the list keeps its saved switch, which acts again once the service is enabled.

@@ -4,6 +4,7 @@
  */
 
 import { LOG, boundedWait, formatError, formatProseDuration, isProcessRunning, listProcesses } from "../../utils/index.ts";
+import { getChromeDataDir, listIsolatedProfileDirs } from "../../config/paths.ts";
 import type { Browser } from "puppeteer-core";
 import { CONFIG } from "../../config/settings/configuration.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -11,7 +12,6 @@ import type { Nullable } from "../../types/index.ts";
 import type { ProcessInfo } from "../../utils/index.ts";
 import { closeChromeGracefully } from "./gracefulClose.ts";
 import fs from "node:fs";
-import { getChromeDataDir } from "../../config/paths.ts";
 import path from "node:path";
 import { systemClock } from "homebridge-plugin-utils";
 
@@ -164,7 +164,18 @@ export function findProfileHolder(processes: readonly ProcessInfo[], profileDir:
  */
 export function killStaleChrome(): void {
 
-  const profileDir = getChromeDataDir(CONFIG);
+  for(const profileDir of [ getChromeDataDir(CONFIG), ...listIsolatedProfileDirs(CONFIG) ]) {
+
+    killStaleChromeOn(profileDir);
+  }
+}
+
+/**
+ * Ends the stale Chrome processes on one profile and removes its orphaned lock files.
+ * @param profileDir - The profile's directory.
+ */
+function killStaleChromeOn(profileDir: string): void {
+
   const POLL_INTERVAL_MS = 200;
 
   // The kill filter and the lock-file removal's holder test read the one scan taken before the kill loop, because a scan after it would read the helpers of each
@@ -345,14 +356,15 @@ const chromeTeardowns = new WeakMap<Browser, Promise<void>>();
  * adapter hands in, so the teardown's bounds come due on the same timeline as the launch and restart they serve.
  * @param browser - The Chrome instance to terminate.
  * @param clock - The adapter's clock, which the close and the signal ladder's waits run on.
+ * @param profileDir - The profile the Chrome runs on, whose lock files are swept once it has exited. Defaults to the shared browser's.
  */
-export async function terminateChromeInstance(browser: Browser, clock: Clock): Promise<void> {
+export async function terminateChromeInstance(browser: Browser, clock: Clock, profileDir: string = getChromeDataDir(CONFIG)): Promise<void> {
 
   let teardown = chromeTeardowns.get(browser);
 
   if(!teardown) {
 
-    teardown = endChromeInstance(browser, clock);
+    teardown = endChromeInstance(browser, clock, profileDir);
     chromeTeardowns.set(browser, teardown);
   }
 
@@ -363,8 +375,9 @@ export async function terminateChromeInstance(browser: Browser, clock: Clock): P
  * The body of one Chrome's teardown, begun once per Chrome by terminateChromeInstance, whose comment states its contract.
  * @param browser - The Chrome instance to end.
  * @param clock - The clock the close and the signal ladder's waits run on.
+ * @param profileDir - The profile the Chrome runs on.
  */
-async function endChromeInstance(browser: Browser, clock: Clock): Promise<void> {
+async function endChromeInstance(browser: Browser, clock: Clock, profileDir: string): Promise<void> {
 
   // Close Chrome and wait for the `exit` event on Puppeteer's ChildProcess handle: through Chrome's own shutdown first, and through SIGTERM and then SIGKILL when
   // that does not end it. The ChildProcess handle is only available when Puppeteer launched Chrome (not when connecting to an existing browser), but PrismCast
@@ -424,5 +437,5 @@ async function endChromeInstance(browser: Browser, clock: Clock): Promise<void> 
    * waits is ours by the ownership test, and its helpers are not roots. A helper still shutting down after its main exited has been adopted by a live process
    * and reads as a holder, so that teardown keeps the files, the adopted-orphan limit the sweep shares, and the next startup sweep with no Chrome alive removes them.
    */
-  cleanStaleProfileFiles(listProcesses(), getChromeDataDir(CONFIG));
+  cleanStaleProfileFiles(listProcesses(), profileDir);
 }

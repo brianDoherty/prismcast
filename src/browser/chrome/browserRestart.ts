@@ -30,7 +30,7 @@ const BROWSER_RESTART_CHECK_INTERVAL = 30000;
 // Why a restart is running. The maintenance cause is the age-driven one, and the approval cause is the one a moved saved-login approval rule makes due; each
 // waits on the restart check's quiet reading. The impairment cause is the relaunch of a browser that can no longer start captures, which waits on nothing
 // depending on the browser instead. The routine's log line, its trigger, and the idleness it waits for differ by cause; everything else it does is shared.
-export type BrowserRestartCause = "approval" | "impairment" | "maintenance";
+export type BrowserRestartCause = "approval" | "impairment" | "maintenance" | "profiles";
 
 // The identity of the periodic eligibility check on the restart owner's registry.
 const RESTART_CHECK_KEY = "check";
@@ -127,7 +127,8 @@ export function isBrowserIdleForRestart(cause: BrowserRestartCause, facts: Resta
   switch(cause) {
 
     case "approval":
-    case "maintenance": {
+    case "maintenance":
+    case "profiles": {
 
       return (facts.streamCount === 0) && (facts.inFlightPages === 0);
     }

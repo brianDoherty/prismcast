@@ -166,6 +166,8 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
     registeredPath: "/config/service-anchors", requestPath: "/config/service-anchors" },
   { body: { enabled: "on", service: "hulu" }, expectedField: "error", expectedStatus: 400, method: "POST",
     registeredPath: "/config/automatic-login", requestPath: "/config/automatic-login" },
+  { body: { enabled: "on", service: "hulu" }, expectedField: "error", expectedStatus: 400, method: "POST",
+    registeredPath: "/config/separate-profiles", requestPath: "/config/separate-profiles" },
 
   // Tags - tags.ts.
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/tags", requestPath: "/config/tags" },
@@ -284,6 +286,7 @@ const EXCLUDED_ENDPOINTS: readonly ExclusionSpec[] = [
    * envelope contract simply does not apply. Exception-only paths (e.g., /logs's filesystem-failure 500) are asserted by the sendErrorResponse rich-payload unit
    * tests at src/routes/config/http/envelope.test.ts; integration coverage would require a production refactor to inject the failure deterministically.
    */
+  { method: "GET", reason: "Read-only status. No validation path.", registeredPath: "/config/separate-profiles" },
   { method: "GET", reason: "Static asset response. No JSON envelope to assert.", registeredPath: "/favicon.svg" },
   { method: "GET", reason: "Static asset response. No JSON envelope to assert.", registeredPath: "/favicon.png" },
   { method: "GET", reason: "Static asset response. No JSON envelope to assert.", registeredPath: "/logo.png" },
@@ -673,6 +676,7 @@ const BODY_ROUTES: readonly BodyRoute[] = [
   { method: "POST", registeredPath: "/config/automatic-ranking", requestPath: "/config/automatic-ranking" },
   { method: "POST", registeredPath: "/config/service-anchors", requestPath: "/config/service-anchors" },
   { method: "POST", registeredPath: "/config/automatic-login", requestPath: "/config/automatic-login" },
+  { method: "POST", registeredPath: "/config/separate-profiles", requestPath: "/config/separate-profiles" },
 
   // Tags, browse and import - tags.ts, browse.ts and importExport.ts.
   { method: "POST", registeredPath: "/config/tags", requestPath: "/config/tags" },

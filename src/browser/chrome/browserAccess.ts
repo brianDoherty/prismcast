@@ -8,6 +8,7 @@ import type { BrowserPurpose, CaptureImpairment } from "./browserSupervisor.ts";
 import type { BrowserAdapter } from "./browserAdapter.ts";
 import type { Nullable } from "../../types/index.ts";
 import type { RestartOwner } from "./browserRestart.ts";
+import { getIsolatedPool } from "./isolatedPool.ts";
 
 /* Global variables maintain the application's runtime state across all operations. We minimize global state where possible, but some values must be shared across
  * the application lifecycle:
@@ -206,7 +207,7 @@ export async function getBrowserPages(): Promise<Page[]> {
  */
 export async function closeBrowser(): Promise<void> {
 
-  await installed?.close();
+  await Promise.all([ installed?.close(), getIsolatedPool()?.closeAll() ]);
 }
 
 /**

@@ -79,6 +79,16 @@ export interface AutomaticLoginSave {
 }
 
 /**
+ * What a save of a service's separate Chrome profiles switch answers with beside its patch: the switch's state, the Services panel and the service.
+ */
+export type SeparateProfilesSave = AutomaticLoginSave;
+
+/**
+ * What a change of a service's separate Chrome profiles switch posts: the switch's state, and the service by its tag.
+ */
+export type SeparateProfilesBody = AutomaticLoginBody;
+
+/**
  * What a read of the Services panel answers with beside its patch: the panel.
  */
 export interface ServicesPanelRead {

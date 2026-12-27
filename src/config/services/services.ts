@@ -586,6 +586,37 @@ export async function mutateAutomaticLoginService(tag: string, enabled: boolean)
 }
 
 /**
+ * Turns one service's separate Chrome profiles on or off through one process write, from its switch on the Services tab. The list is read from the stored
+ * configuration the write is handed, as every other list of the tab's is.
+ * @param tag - The service tag, a sign-in record's id.
+ * @param enabled - Whether the service's streams each run in a profile of their own.
+ * @returns Whether the file took the write.
+ */
+export async function mutateSeparateProfileService(tag: string, enabled: boolean): Promise<ProcessWriteResult> {
+
+  return writeProcessFields((stored) => ({ "channels.separateProfileServices": withListedTag(stored.channels?.separateProfileServices, tag, enabled) }));
+}
+
+/**
+ * Checks whether a service's separate Chrome profiles switch is saved on.
+ * @param tag - The service tag to check.
+ * @returns True when the switch is on.
+ */
+export function isSeparateProfilesOn(tag: string): boolean {
+
+  return CONFIG.channels.separateProfileServices.includes(tag);
+}
+
+/**
+ * Lists the services whose streams each run in a Chrome profile of their own: those whose switch is on and which the running service list enables.
+ * @returns The service tags.
+ */
+export function getSeparateProfileServices(): string[] {
+
+  return CONFIG.channels.separateProfileServices.filter((tag) => isServiceTagEnabled(tag));
+}
+
+/**
  * A change to the running service list, measured against the running list the write found. The sets compare the lists, and an empty list enables
  * every service, so a move to or from the empty list reports only the tags listed on either side; a consumer that needs a service's enabled state reads
  * isServiceTagEnabled.

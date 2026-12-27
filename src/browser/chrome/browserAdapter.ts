@@ -30,6 +30,7 @@ import { clearPageTracking } from "../window/managedPages.ts";
 import { createBrowserSupervisor } from "./browserSupervisor.ts";
 import { emitCurrentSystemStatus } from "../../streaming/systemStatus.ts";
 import { getChromeDataDir } from "../../config/paths.ts";
+import { holdsIsolatedBrowser } from "./isolatedPool.ts";
 import { installStrayOpenTabReaper } from "../window/tabs.ts";
 import { launch } from "puppeteer-core";
 import { launchWithCaptureExtension } from "../../capture/index.ts";
@@ -266,6 +267,14 @@ export interface BrowserAdapterPorts extends BrowserAdapterChromePorts {
    */
   readonly captureRestoredObserver: () => void;
 
+  /* Runs before each launch starts Chrome, while no Chrome has the shared profile open: at the root it copies that profile to the isolated browsers that lack a
+   * sign-in. The launch awaits it, and it never rejects. A suite that isolates nothing leaves it out, with the reader below.
+   */
+  readonly beforeLaunch?: () => Promise<void>;
+
+  // Whether a relaunch is wanted so that copy can be made. The restart tick reads it, and the relaunch waits for the same quiet a maintenance restart does.
+  readonly relaunchWanted?: () => boolean;
+
   /* Told at each restart tick past the tick's skips whose decision reads the browser quiet: the system has stood free of streams for the quiet period on the
    * shared quiet reading, and the tick runs no restart. A tick that runs a restart, declined or not, tells it nothing, so it is told at most once a tick. The
    * observer returns at once: at the root it runs the background check of linked channel websites and the walk of the TV Everywhere login's retries, each
@@ -360,7 +369,8 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
      * path does. Kept even during graceful shutdown as a defensive measure - termination is safe to call more than once, so streams the caller already tore down
      * leave this a harmless pass over an empty array.
      */
-    const activeStreams = getAllStreams();
+    // A stream in an isolated browser plays on, because that browser is still running.
+    const activeStreams = getAllStreams().filter((stream) => isGracefulShutdown() || !holdsIsolatedBrowser(stream.streamIdStr));
 
     for(const streamInfo of activeStreams) {
 
@@ -450,6 +460,8 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
      * is also the only place that runs before the first-ever launch on a fresh install.
      */
     const asked = needsSavedLoginApproval();
+
+    await ports.beforeLaunch?.();
 
     savedLoginApproval = { asked, held: ports.seedProfile(getChromeDataDir(CONFIG), asked) };
 
@@ -821,8 +833,9 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
      * the reading it is subtracted from come from the same source.
      */
     const approvalMoved = needsSavedLoginApproval() !== savedLoginApproval.asked;
-    const cause: BrowserRestartCause = approvalMoved ? "approval" : "maintenance";
-    const due = approvalMoved || ((at - launchTime) >= BROWSER_MAX_AGE);
+    const profilesWanted = ports.relaunchWanted?.() ?? false;
+    const cause: BrowserRestartCause = approvalMoved ? "approval" : (profilesWanted ? "profiles" : "maintenance");
+    const due = approvalMoved || profilesWanted || ((at - launchTime) >= BROWSER_MAX_AGE);
     const dueBefore = owner.moments.dueSince;
 
     owner.moments.dueSince = due ? (dueBefore ?? at) : null;
@@ -880,7 +893,8 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
      */
     const browser = browserSupervisor.current();
     const launchTime = browserSupervisor.currentLaunchTime();
-    const approvalSettled = (cause === "approval") && (needsSavedLoginApproval() === savedLoginApproval.asked);
+    const approvalSettled = ((cause === "approval") && (needsSavedLoginApproval() === savedLoginApproval.asked)) ||
+      ((cause === "profiles") && !ports.relaunchWanted?.());
 
     if(isGracefulShutdown() || isLoginOnScreen() || approvalSettled || !isBrowserIdleForRestart(cause, readRestartFacts()) || !browser?.connected ||
       (launchTime === null)) {
@@ -915,6 +929,13 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
       case "maintenance": {
 
         LOG.info("Restarting Chrome for scheduled maintenance (uptime: %sh %sm).", hours, minutes);
+
+        break;
+      }
+
+      case "profiles": {
+
+        LOG.info("Restarting Chrome to copy its profile for separate Chrome profiles (uptime: %sh %sm).", hours, minutes);
 
         break;
       }

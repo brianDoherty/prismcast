@@ -19,7 +19,8 @@ export const LOGIN_NOTE_OPEN_CLASS = "service-login-expanded";
 
 /**
  * The marks of a service row's controls: the attribute each control carries its mark in, naming the control's part in its row, and the marks of its anchor, its
- * box, its grip, its automatic login switch, the button opening that switch's note and its login button. The page finds a row's control by its mark, and a
+ * box, its grip, its automatic login switch, its separate Chrome profiles switch, the button opening that switch's note and its login button. The page finds a
+ * row's control by its mark, and a
  * placed panel gives the focus back to the control of the same mark in the row's new copy.
  */
 export const SERVICE_CONTROL = {
@@ -32,6 +33,7 @@ export const SERVICE_CONTROL = {
     grip: "grip",
     login: "login",
     note: "note",
+    profiles: "profiles",
     signIn: "sign-in"
   }
 } as const;

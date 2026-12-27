@@ -108,8 +108,10 @@ describe("registerServiceRoutes", () => {
     assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/automatic-ranking")));
     assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/service-anchors")));
     assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/automatic-login")));
+    assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/separate-profiles")));
+    assert.ok(routes.find((r) => (r.method === "get") && (r.path === "/config/separate-profiles")));
     assert.ok(routes.find((r) => (r.method === "get") && (r.path === "/config/services-panel")));
-    assert.equal(routes.length, 9, "the service routes are these and no other");
+    assert.equal(routes.length, 11, "the service routes are these and no other");
   });
 });
 
