@@ -57,7 +57,7 @@ export function generateServicesStyles(): string {
     // A side card: what it says in the secondary text with its switch or its act, and the examples one to a line, the hairline between each and the next, each
     // channel's name set against what a tune of it tries.
     ".service-card { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 16px 18px 18px; color: var(--text-secondary); " +
-      "font-size: var(--type-control); }",
+      "color: var(--text-secondary); font-size: var(--type-control); }",
     ".service-card > .export-option-label { color: var(--text-primary); font-size: var(--type-row); font-weight: 500; }",
     ".service-example { display: flex; align-self: stretch; justify-content: space-between; gap: 12px; color: var(--text-primary); font-size: var(--type-row); }",
     ".service-example + .service-example { padding-top: 10px; border-top: 1px solid var(--border-hairline); }",
@@ -71,16 +71,19 @@ export function generateServicesStyles(): string {
      * the accent, which opens the full note in the short line's place so no sentence reads twice, and the risk line in the warning text. In a narrow list the row's
      * count takes the line under the name, and the switch starts under the logo, beneath it.
      */
-    ".service-row > .service-login { grid-area: 2 / 4 / auto / -1; margin-left: calc(12px + " + NAME_INSET + "); padding: 6px 0 2px; color: var(--text-secondary); " +
+    ".service-row > :is(.service-login, .service-profiles) { grid-area: 2 / 4 / auto / -1; margin-left: calc(12px + " + NAME_INSET + "); padding: 6px 0 2px; " +
       "font-size: var(--type-control); }",
-    ".service-login > .export-option-label { color: var(--text-primary); font-weight: 500; }",
+    ".service-row > .service-login + .service-profiles { grid-row: 3; }",
+    ":is(.service-login, .service-profiles) > .export-option-label { color: var(--text-primary); font-weight: 500; }",
     ".service-login-line { margin: 6px 0 0; }",
     ".service-login-details { display: none; }",
     "." + LOGIN_NOTE_OPEN_CLASS + " .service-login-details { display: inline; }",
     "." + LOGIN_NOTE_OPEN_CLASS + " .service-login-summary { display: none; }",
     ".service-login .btn-link { padding: 0; font: inherit; }",
     ".service-login-risk { display: block; margin-top: 6px; color: var(--status-warning-text); font-size: var(--type-hint); }",
-    "@container " + SERVICE_LIST_CONTAINER + " (max-width: " + NARROW_LIST_WIDTH + ") { .service-row > .service-login { grid-row: 3; margin-left: 12px; } }",
+    "@container " + SERVICE_LIST_CONTAINER + " (max-width: " + NARROW_LIST_WIDTH + ") { " +
+      ".service-row > :is(.service-login, .service-profiles) { grid-row: 3; margin-left: 12px; } " +
+      ".service-row > .service-login + .service-profiles { grid-row: 4; } }",
 
     /* The highlight of a row a login line's link located: one keyframe animation of ROW_LOCATED_MS whatever the motion preference, so its end fires in each form
      * and the row locator takes the class off the row there. With motion the row's background fades from the highlight to its own; with reduced motion an outline

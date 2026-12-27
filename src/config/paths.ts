@@ -354,7 +354,7 @@ export function getChromeDataDir(config: Config): string {
 }
 
 // What an isolated browser's profile directory adds to the shared browser's, ahead of the browser's number.
-const ISOLATED_PROFILE_SUFFIX = "-directv-";
+const ISOLATED_PROFILE_SUFFIX = "-";
 
 /**
  * Returns the profile directory of an isolated browser, beside the shared browser's own.

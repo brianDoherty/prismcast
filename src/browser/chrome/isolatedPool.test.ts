@@ -3,8 +3,8 @@
  * isolatedPool.test.ts: The isolated browsers' pool over recording ports and a virtual clock, so no row starts Chrome.
  */
 
-import { CHECK_INTERVAL_MS, IDLE_CLOSE_MS, REPAIR_RETRY_MS, SPARE_DELAY_MS, TICK_MS, createIsolatedPool, isIsolatedUrl } from "./isolatedPool.ts";
-import type { IsolatedPool, IsolatedRecord, IsolatedSignIn, PoolStream } from "./isolatedPool.ts";
+import { CHECK_INTERVAL_MS, IDLE_CLOSE_MS, REPAIR_RETRY_MS, SHARED_COPY_RETRY_MS, SPARE_DELAY_MS, TICK_MS, createIsolatedPool } from "./isolatedPool.ts";
+import type { IsolatedPool, IsolatedRecords, IsolatedSignIn, PoolStream } from "./isolatedPool.ts";
 import { LOG, runWithStreamContext } from "../../utils/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
@@ -14,6 +14,7 @@ import { StreamLimitError } from "../page/streamLimit.ts";
 import assert from "node:assert/strict";
 
 const DIRECTV = "https://stream.directv.com/guide";
+const HULU = "https://www.hulu.com/live";
 
 interface FakeBrowser {
 
@@ -38,21 +39,22 @@ interface Rig {
   readonly launched: number[];
   login: boolean;
   readonly pool: IsolatedPool;
-  readonly saved: Map<number, IsolatedRecord>;
-  readonly settings: { enabled: boolean; max: number };
+  saved: IsolatedRecords;
+  readonly settings: { max: number; services: string[] };
+  sharedSignedOut: boolean;
   readonly shared: FakeBrowser;
   readonly streams: PoolStream[];
   readonly terminated: string[];
 }
 
-function makeRig(signedIn: readonly number[] = [ 2, 3 ]): Rig {
+function makeRig(signedIn: readonly number[] = [ 2, 3 ], due: readonly number[] = []): Rig {
 
   const clock = new TestClock();
   const numbers = new Map<FakeBrowser, number>();
   const shared: FakeBrowser = { connected: true, name: "shared" };
   const rig: Omit<Rig, "pool"> = { answer: "in", answers: new Map(), checks: [], clock, closed: [], copies: [], copyHeals: true,
     disconnect: new Map(), failLaunches: new Set(), launched: [], login: false,
-    saved: new Map(), settings: { enabled: true, max: 3 }, shared, streams: [], terminated: [] };
+    saved: new Map(), settings: { max: 3, services: ["directv"] }, shared, sharedSignedOut: false, streams: [], terminated: [] };
 
   const pool = createIsolatedPool({
 
@@ -83,6 +85,7 @@ function makeRig(signedIn: readonly number[] = [ 2, 3 ]): Rig {
     getSharedBrowser: () => shared as unknown as Browser,
     getStreams: () => rig.streams,
     isLoginOnScreen: () => rig.login,
+    isSharedSignedOut: () => rig.sharedSignedOut,
     isShuttingDown: () => false,
     launch: async (number, { onDisconnect }): Promise<Browser> => {
 
@@ -99,15 +102,12 @@ function makeRig(signedIn: readonly number[] = [ 2, 3 ]): Rig {
 
       return browser as unknown as Browser;
     },
-    loadRecords: () => new Map(signedIn.map((number) => [ number, { checkedAt: clock.now(), signedIn: true } ])),
+    loadRecords: () => new Map(signedIn.map((number) => [ number, new Map(rig.settings.services.map((service) => [ service,
+      { checkedAt: clock.now() - (due.includes(number) ? CHECK_INTERVAL_MS : 0), signedIn: true } ])) ])),
     readSettings: () => rig.settings,
-    saveRecords: (records): void => {
-
-      for(const [ number, record ] of records) {
-
-        rig.saved.set(number, record);
-      }
-    },
+    saveRecords: (records): void => { rig.saved = records; },
+    serviceName: (service) => service,
+    serviceOf: (domain) => ({ "directv.com": "directv", "hulu.com": "hulu" })[domain] ?? null,
     terminateStream: (stream): void => { rig.terminated.push(stream.streamIdStr); }
   });
 
@@ -163,14 +163,6 @@ describe("the isolated browsers' pool", () => {
 
     await rig.pool.closeAll();
     mock.restoreAll();
-  });
-
-  test("reads DirecTV's hosts as isolated and no other", () => {
-
-    assert.equal(isIsolatedUrl(DIRECTV), true);
-    assert.equal(isIsolatedUrl("https://www.cnn.com/live"), false);
-    assert.equal(isIsolatedUrl("https://notdirectv.com/"), false);
-    assert.equal(isIsolatedUrl("not a url"), false);
   });
 
   test("runs no additional browser while nothing plays", async () => {
@@ -229,7 +221,7 @@ describe("the isolated browsers' pool", () => {
 
     assert.equal(await tune(rig, "web", "https://www.cnn.com/live"), "shared");
 
-    rig.settings.enabled = false;
+    rig.settings.services = [];
 
     assert.equal(await tune(rig, "b"), "shared");
     assert.equal(rig.pool.capacity("directv.com"), null);
@@ -291,7 +283,7 @@ describe("the isolated browsers' pool", () => {
     assert.ok(moved);
     rig.streams[at] = { ...moved, page: { browser: (): Browser => rig.shared as unknown as Browser, isClosed: (): boolean => false }, url: "https://www.cnn.com/live" };
 
-    assert.equal(rig.pool.status().find(({ number }) => number === 2)?.streamId, null);
+    assert.equal(rig.pool.status().find(({ number }) => number === 2)?.services["directv"]?.streamId, null);
   });
 
   test("frees a browser whose first tune failed and checks its sign-in", async () => {
@@ -310,7 +302,7 @@ describe("the isolated browsers' pool", () => {
 
     assert.equal(rig.checks[0], 2);
     assert.deepEqual(rig.copies, ["3>2"], "the signed-out profile is repaired from the other one");
-    assert.equal(rig.saved.get(2)?.signedIn, false);
+    assert.equal(rig.saved.get(2)?.get("directv")?.signedIn, false);
     assert.equal(rig.pool.capacity("directv.com"), 2, "a signed-out browser is offered no more");
   });
 
@@ -352,14 +344,19 @@ describe("the isolated browsers' pool", () => {
     assert.deepEqual(rig.closed, [ 2, 3 ]);
   });
 
-  test("offers a browser with a copied profile only once its check reads it signed in", async () => {
+  test("asks for the shared browser's relaunch when no additional profile is signed in, copies it then, and offers each copy once checked", async () => {
 
     await rig.pool.closeAll();
     rig = makeRig([]);
-    rig.pool.requestCheck(2);
-    rig.pool.requestCheck(3);
 
+    assert.equal(rig.pool.wantsSharedCopy(), true);
+
+    await rig.pool.copySharedProfile();
+
+    assert.deepEqual(rig.copies, [ "1>2", "1>3" ]);
+    assert.equal(rig.pool.wantsSharedCopy(), false);
     assert.equal(rig.pool.capacity("directv.com"), 1);
+    assert.deepEqual(rig.pool.serviceStatus("directv"), { ready: 1, total: 3 });
 
     await advance(rig, TICK_MS);
 
@@ -367,10 +364,57 @@ describe("the isolated browsers' pool", () => {
     assert.equal(rig.pool.capacity("directv.com"), 3);
   });
 
+  test("asks for no relaunch while the shared browser is signed out, and asks once a day when its copies are, until a person signs in", async () => {
+
+    await rig.pool.closeAll();
+    rig = makeRig([]);
+    rig.sharedSignedOut = true;
+
+    assert.equal(rig.pool.wantsSharedCopy(), false);
+
+    rig.sharedSignedOut = false;
+    rig.answer = "out";
+    await rig.pool.copySharedProfile();
+    await advance(rig, TICK_MS);
+
+    assert.equal(rig.pool.wantsSharedCopy(), false);
+
+    await advance(rig, SHARED_COPY_RETRY_MS);
+
+    assert.equal(rig.pool.wantsSharedCopy(), true);
+
+    await rig.pool.copySharedProfile();
+    await advance(rig, TICK_MS);
+    rig.pool.noteSharedLogin();
+
+    assert.equal(rig.pool.wantsSharedCopy(), true);
+  });
+
+  test("leaves a signed-in profile alone when the shared one is copied", async () => {
+
+    await rig.pool.closeAll();
+    rig = makeRig([2]);
+    await rig.pool.copySharedProfile();
+
+    assert.deepEqual(rig.copies, ["1>3"]);
+  });
+
+  test("plays a stream of each of two services in one browser, and none of them twice", async () => {
+
+    rig.settings.services = [ "directv", "hulu" ];
+
+    assert.equal(await tune(rig, "a"), "shared");
+    assert.equal(await tune(rig, "b", HULU), "shared");
+    assert.equal(await tune(rig, "c"), "2");
+    await assert.rejects(tune(rig, "d", HULU), StreamLimitError, "no additional browser is signed in to the second service");
+  });
+
   test("repairs a signed-out profile from a closed one that is signed in", async () => {
 
+    await rig.pool.closeAll();
+    rig = makeRig([ 2, 3 ], [3]);
+
     rig.answers.set(3, "out");
-    rig.pool.requestCheck(3);
     await advance(rig, TICK_MS);
 
     assert.deepEqual(rig.copies, ["2>3"]);
@@ -380,10 +424,12 @@ describe("the isolated browsers' pool", () => {
 
   test("copies no profile that is open, and repairs once it closes", async () => {
 
+    await rig.pool.closeAll();
+    rig = makeRig([ 2, 3 ], [3]);
+
     await tune(rig, "a");
     await advance(rig, SPARE_DELAY_MS);
     rig.answers.set(3, "out");
-    rig.pool.requestCheck(3);
     await advance(rig, TICK_MS);
 
     assert.deepEqual(rig.copies, [], "browser 2 is open as the warm one");
@@ -398,9 +444,11 @@ describe("the isolated browsers' pool", () => {
 
   test("waits before another repair when the copy is signed out too, and reads its source again", async () => {
 
+    await rig.pool.closeAll();
+    rig = makeRig([ 2, 3 ], [3]);
+
     rig.copyHeals = false;
     rig.answers.set(3, "out");
-    rig.pool.requestCheck(3);
     await advance(rig, TICK_MS);
     await advance(rig, TICK_MS);
     await advance(rig, TICK_MS);
@@ -419,15 +467,6 @@ describe("the isolated browsers' pool", () => {
     await advance(rig, CHECK_INTERVAL_MS + TICK_MS);
 
     assert.deepEqual(rig.launched, []);
-  });
-
-  test("opens a browser for a sign-in only when the settings allow it", async () => {
-
-    await rig.pool.openForLogin(3);
-
-    assert.deepEqual(rig.launched, [3]);
-    await assert.rejects(rig.pool.openForLogin(4), /no DirecTV browser 4/);
-    await assert.rejects(rig.pool.openForLogin(1), /no DirecTV browser 1/);
   });
 
   test("closes the browsers the settings no longer allow once nothing plays in them", async () => {

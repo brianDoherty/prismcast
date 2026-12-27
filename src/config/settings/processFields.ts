@@ -38,6 +38,7 @@ const PROCESS_FIELD_TABLE = {
   "channels.channelSortField": { kind: "state", reactivity: "live" },
   "channels.disabledPredefined": { kind: "state", reactivity: "live" },
   "channels.getStartedCompleted": { kind: "state", reactivity: "live" },
+  "channels.separateProfileServices": { kind: "state", reactivity: "live" },
   "channels.serviceOrder": { kind: "state", reactivity: "live" },
   "channels.servicesUpgrade": { kind: "state", reactivity: "live" },
   "channels.setupCompleted": { kind: "state", reactivity: "live" },

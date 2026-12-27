@@ -221,6 +221,7 @@ const SEED_VALUES: Record<string, unknown> = {
   "channels.channelSortField": "channelNumber",
   "channels.disabledPredefined": [ "abc-hulu", "nbc-yttv" ],
   "channels.getStartedCompleted": true,
+  "channels.separateProfileServices": ["directv"],
   "channels.serviceOrder": [ "hulu", "sling" ],
   "channels.servicesUpgrade": "prompt",
   "channels.setupCompleted": true,

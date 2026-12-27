@@ -67,7 +67,7 @@ export function generateRankedRowStyles(): string {
 
     // A row in Other Services shows what a row out of the list can act on, its box, its name, its count and its login, and holds the rest out of sight for its
     // return to the list, its box taking the row's first place.
-    ".service-list-other :is(.service-grip, .service-rank, .anchor-toggle, .service-login) { display: none; }",
+    ".service-list-other :is(.service-grip, .service-rank, .anchor-toggle, .service-login, .service-profiles) { display: none; }",
 
     /* The service's name in the heading color at the row step, after its logo drawn as a tile, which a name with no logo leaves room for so every name starts in
      * one column, a logo the image fallback hid after every address failed counting as none, and what the row says beneath the name, Channel Website's note among

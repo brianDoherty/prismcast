@@ -92,6 +92,8 @@ describe("setupChannelRoutes", () => {
       { method: "post", path: "/config/automatic-ranking" },
       { method: "post", path: "/config/service-anchors" },
       { method: "post", path: "/config/automatic-login" },
+      { method: "post", path: "/config/separate-profiles" },
+      { method: "get", path: "/config/separate-profiles" },
       { method: "get", path: "/config/services-panel" },
       // tags.ts
       { method: "get", path: "/config/tags" },
@@ -116,6 +118,6 @@ describe("setupChannelRoutes", () => {
     setupChannelRoutes(app);
 
     // Lock the current route count so any drift surfaces as a clear test diff.
-    assert.equal(routes.length, 34, "the channel-config routes are the expected ones and no other");
+    assert.equal(routes.length, 36, "the channel-config routes are the expected ones and no other");
   });
 });

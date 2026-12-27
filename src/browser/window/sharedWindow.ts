@@ -14,7 +14,7 @@ import type { SharedWindowTabDeps } from "./tabs.ts";
 import { createWindowVisibilitySync } from "./windowSync.ts";
 import { getBrowserInstance } from "../chrome/browserAccess.ts";
 import { getCaptureExtension } from "../../capture/index.ts";
-import { isLoginActiveIn } from "./loginMode.ts";
+import { isLoginModeActive } from "./loginMode.ts";
 
 /* Which window is the shared one, keyed on the browser that owns it: the capture extension's id for the window, the id every read of the window and every
  * command to it goes through, and the window the open lands each tab in.
@@ -515,9 +515,9 @@ export const SHARED_WINDOW_TOPOLOGY: SharedWindowTabDeps = { resolveWindow: reso
  * setLoginDeps call in browserAdapter.ts's module body reads that function whatever order the modules evaluate in, where a bare exported const could leave the
  * reader in the temporal dead zone.
  */
-const windowVisibilitySync = createBrowserWindowSync(getBrowserInstance, () => isLoginActiveIn(null));
+const windowVisibilitySync = createBrowserWindowSync(getBrowserInstance, isLoginModeActive);
 
-// The same executor for each isolated browser, whose window follows the same policy: on screen for a login in that browser, and minimized otherwise.
+// The same executor for each isolated browser, whose window stays minimized, because every login opens in the shared one.
 const isolatedWindowSyncs = new WeakMap<Browser, () => Promise<void>>();
 
 /**
@@ -566,7 +566,7 @@ function isolatedWindowSync(browser: Browser): () => Promise<void> {
 
   if(!sync) {
 
-    sync = createBrowserWindowSync(() => (isIsolatedBrowser(browser) ? browser : null), () => isLoginActiveIn(browser));
+    sync = createBrowserWindowSync(() => (isIsolatedBrowser(browser) ? browser : null), () => false);
     isolatedWindowSyncs.set(browser, sync);
   }
 

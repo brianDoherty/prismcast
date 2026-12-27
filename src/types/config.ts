@@ -177,6 +177,9 @@ export interface ChannelsConfig {
   // Service tags whose automatic login is on. Automatic login is off for every service by default, so an empty array means no service logs in automatically.
   automaticLoginServices: string[];
 
+  // Service tags whose streams each run in a Chrome profile of their own, for a service that plays one stream per browser. Off for every service by default.
+  separateProfileServices: string[];
+
   // Whether automatic ranking orders each channel's sources by how reliably they play and then by picture, the user's order breaking ties, for every channel
   // that follows the Services tab rather than choosing for itself.
   automaticRanking: boolean;

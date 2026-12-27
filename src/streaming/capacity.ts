@@ -123,14 +123,14 @@ export function readProviderStreamLimit(domain: string): number | undefined {
 }
 
 /**
- * Reads the streams a domain's service plays at once in one browser, which is its declared limit whether or not its streams are isolated. A stream's own tab
+ * Reads the streams a domain's service plays at once in one browser: one when its streams are isolated, and otherwise its declared limit. A stream's own tab
  * replacement opens its tab in the browser the stream plays in, so it reads this limit rather than the service's.
  * @param domain - The service's domain.
- * @returns The declared limit, or undefined when the service declares none.
+ * @returns The limit, or undefined when the service declares none and its streams are not isolated.
  */
 export function readBrowserStreamLimit(domain: string): number | undefined {
 
-  return getProviderForDomain(domain)?.streamLimit?.known;
+  return (readIsolatedCapacity(domain) === null) ? getProviderForDomain(domain)?.streamLimit?.known : 1;
 }
 
 /**

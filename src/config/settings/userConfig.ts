@@ -107,6 +107,7 @@ export const DEFAULTS: Config = {
     channelSortField: "name",
     disabledPredefined: [],
     getStartedCompleted: false,
+    separateProfileServices: [],
     serviceOrder: [],
     servicesUpgrade: "done",
     setupCompleted: false,

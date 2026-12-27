@@ -86,6 +86,7 @@ describe("reactivity classification", () => {
     [ "channels.channelSortField", "live" ],
     [ "channels.disabledPredefined", "live" ],
     [ "channels.getStartedCompleted", "live" ],
+    [ "channels.separateProfileServices", "live" ],
     [ "channels.serviceOrder", "live" ],
     [ "channels.servicesUpgrade", "live" ],
     [ "channels.setupCompleted", "live" ],
@@ -290,6 +291,7 @@ describe("the fields the process writes are kept and restored by their known ans
       [ false, "name" ]
     ],
     "channels.disabledPredefined": EMPTY_ARRAY_DEFAULT,
+    "channels.separateProfileServices": EMPTY_ARRAY_DEFAULT,
     "channels.serviceOrder": EMPTY_ARRAY_DEFAULT,
     "channels.setupCompleted": FALSE_DEFAULT,
     "channels.visibleColumns": EMPTY_ARRAY_DEFAULT,

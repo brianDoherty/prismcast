@@ -109,6 +109,9 @@ export interface UserChannelsConfig {
   // Service tags anchored on the Services tab, none by default.
   anchoredServices?: string[];
 
+  // Service tags whose streams each run in a Chrome profile of their own, off for every service by default.
+  separateProfileServices?: string[];
+
   // Service tags whose automatic login is on, off for every service by default.
   automaticLoginServices?: string[];
 

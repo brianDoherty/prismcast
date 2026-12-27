@@ -17,10 +17,11 @@ import { LOGIN_STATE_WORDS, generateAnchorToggle, generateRowGrip, generateWizar
   from "../../kit/components.ts";
 import { SERVICES_PROMPT_IDS, SERVICE_CONTROL, leaveNoticeLabel, ownOrderLabel } from "./servicesPanel.shared.ts";
 import { countOwnOrders, getAllServiceTags, getChannelServiceTags, getEffectiveOrder, getResolvedChannel, getServiceMeta, getServiceOrder, getSourceLabel,
-  getSourceSignInSubject, getTuneWalk, isAutomaticLoginSwitchOn, isChannelWebsite, isServiceAnchored, isUntrackedSource, linksThroughTvProvider, listChannelSources,
-  offersAutomaticLogin, readTuneCut, resolveSignInSubject, resolveSourceIcon } from "../../../config/services/services.ts";
+  getSourceSignInSubject, getTuneWalk, isAutomaticLoginSwitchOn, isChannelWebsite, isSeparateProfilesOn, isServiceAnchored, isUntrackedSource,
+  linksThroughTvProvider, listChannelSources, offersAutomaticLogin, readTuneCut, resolveSignInSubject, resolveSourceIcon } from "../../../config/services/services.ts";
 import { escapeHtml, html, joinMarkup, serializeAttrs } from "../../../utils/index.ts";
 import { getChannelListing, isVisibleChannel } from "../../../config/channels/userChannels.ts";
+import { getProviderBySlug, offersSeparateProfiles } from "../../../browser/tuning/channelSelection.ts";
 import { CHANNEL_MENU_IDS } from "./menus.shared.ts";
 import { CONFIG } from "../../../config/settings/configuration.ts";
 import type { ChannelTagSet } from "./servicesPanel.shared.ts";
@@ -28,6 +29,7 @@ import { ICON_GLOBE } from "../../kit/icons.ts";
 import type { LoginStatus } from "../../kit/components.ts";
 import type { Markup } from "../../../utils/index.ts";
 import type { SourceEntry } from "../../../config/services/services.ts";
+import { getIsolatedPool } from "../../../browser/chrome/isolatedPool.ts";
 import { getSignIn } from "../../../providers/registry.ts";
 import { getSignInState } from "../../../config/services/health/signInHealth.ts";
 import { plural } from "../../../utils/rules/words.shared.ts";
@@ -199,6 +201,65 @@ function renderAutomaticLoginSwitch({ idPrefix, isOn, name, tag }: { idPrefix: s
     "</div>");
 }
 
+// The separate Chrome profiles switch's label, which its accessible name, its failure words and its route's log line read.
+export const SEPARATE_PROFILES_LABEL = "Separate Chrome profiles";
+
+/**
+ * Composes the line under a service's separate Chrome profiles switch: what the switch does while it is off, and how many channels can play while it is on.
+ * @param tag - The service tag.
+ * @param name - The service's name, as its row shows it.
+ * @param isOn - Whether the switch is on.
+ * @returns The line.
+ */
+function separateProfilesNote(tag: string, name: string, isOn: boolean): string {
+
+  if(!isOn) {
+
+    const reason = (getProviderBySlug(tag)?.streamLimit?.known === 1) ? (name + " plays one channel at a time in a browser. Turn this on to play several, ") :
+      ("Turn this on only if " + name + " stops one channel when you start another. It plays several at once, ");
+
+    return reason + "each in a Chrome of its own. Your login is copied to each one.";
+  }
+
+  const { ready, total } = getIsolatedPool()?.serviceStatus(tag) ?? { ready: 1, total: 1 };
+
+  if(total === 1) {
+
+    return "Raise Max Concurrent Streams in Settings to play more than one channel at a time.";
+  }
+
+  if(ready < total) {
+
+    const now = (ready === 1) ? "Plays one channel at a time for now" : ("Ready to play " + String(ready) + " channels at once");
+
+    return now + ", and up to " + String(total) + " once PrismCast finishes setting up. It copies your " + name +
+      " login the next time nothing has played for a few minutes.";
+  }
+
+  return "Ready to play up to " + String(total) + " channels at once. Max Concurrent Streams in Settings sets the number.";
+}
+
+/**
+ * Renders a service's separate Chrome profiles switch with its line, on the terms the automatic login switch above it is rendered on.
+ * @param options - The switch's options.
+ * @param options.idPrefix - What the row's box's id starts with, which the line's id starts with as well.
+ * @param options.isOn - Whether the switch is on.
+ * @param options.name - The service's name, as its row shows it.
+ * @param options.tag - The service tag.
+ * @returns The switch's HTML.
+ */
+function renderSeparateProfilesSwitch({ idPrefix, isOn, name, tag }: { idPrefix: string; isOn: boolean; name: string; tag: string }): Markup {
+
+  const noteId = idPrefix + "-" + tag + "-profiles-note";
+  const switchAttributes = serializeAttrs({ "aria-describedby": noteId, "aria-label": switchName(SEPARATE_PROFILES_LABEL, name), checked: isOn,
+    "class": "form-switch", [ACTION_ATTRIBUTES.change]: ACTIONS.saveSeparateProfiles, "data-label": SEPARATE_PROFILES_LABEL,
+    [SERVICE_CONTROL.attribute]: SERVICE_CONTROL.marks.profiles, type: "checkbox" });
+
+  return html("<div class=\"service-profiles\"><label class=\"export-option-label\"><input", switchAttributes, ">", SEPARATE_PROFILES_LABEL, "</label>",
+    "<p class=\"service-login-line\"><span class=\"service-note\" id=\"", escapeHtml(noteId), "\">", escapeHtml(separateProfilesNote(tag, name, isOn)),
+    "</span></p></div>");
+}
+
 /**
  * Reads the channels a caller counts by the set of service tags each holds, the one pass the leave notice and each row's channel count read. The notice counts the
  * visible channels, because it says what a list takes out of the playlist. A row counts every enabled channel, because a saved list hides the channels held only by
@@ -269,17 +330,20 @@ export function offeredServiceOrder(): readonly string[] {
  * box still takes it off the list.
  * @param options - The row's options.
  * @param options.anchored - Whether the service is anchored, absent on a surface that offers no anchor.
- * @param options.automaticLogin - Whether the service's automatic login is on, absent on a surface that offers no switch and for a service that has none.
+ * @param options.automaticLogin - Whether the service's automatic login is on, absent on a surface that offers no switch and for a service
+ *   that has none.
  * @param options.channels - How many enabled channels hold a source on the service that is not switched off.
  * @param options.idPrefix - What the box's id starts with, so a page holding several lists keeps each id unique.
  * @param options.info - What the service list knows of the service, absent for a tag it does not know.
  * @param options.login - Whether the row draws the service's login button, which only the Services tab offers.
  * @param options.rank - The row's rank, absent for a row in Other Services.
+ * @param options.separateProfiles - Whether the service's separate Chrome profiles are on, absent on a surface that offers no switch and for a service that has none.
  * @param options.tag - The service tag.
  * @returns The row's HTML.
  */
-function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, login, rank, tag }: { anchored?: boolean; automaticLogin?: boolean; channels: number;
-  idPrefix: string; info: ReturnType<typeof getAllServiceTags>[number] | undefined; login?: boolean; rank?: number; tag: string;
+function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, login, rank, separateProfiles, tag }: { anchored?: boolean;
+  automaticLogin?: boolean; channels: number; separateProfiles?: boolean; idPrefix: string; info: ReturnType<typeof getAllServiceTags>[number] | undefined;
+  login?: boolean; rank?: number; tag: string;
 }): Markup {
 
   const channelCount = (channels === 0) ? "No channels" : plural(channels, "channel");
@@ -321,6 +385,7 @@ function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, 
     // The switch comes last, so it and the lines under it stand beneath the row's name while the row's first line keeps its controls, and the focus meets the
     // controls in the order the eye does. A row out of the list holds its switch too, where the stylesheet hides it, as it holds its anchor.
     ...((automaticLogin === undefined) ? [] : [renderAutomaticLoginSwitch({ idPrefix, isOn: automaticLogin, name, tag })]),
+    ...((separateProfiles === undefined) ? [] : [renderSeparateProfilesSwitch({ idPrefix, isOn: separateProfiles, name, tag })]),
     html("</li>")
   ]);
 }
@@ -334,6 +399,7 @@ function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, 
  * @param options - The list's options.
  * @param options.idPrefix - What each box's id starts with.
  * @param options.isAnchored - Reads whether a service is anchored, absent on a surface that offers no anchor.
+ * @param options.isSeparateProfilesSwitchOn - Reads whether a service's separate Chrome profiles switch is on. Absent on a surface that offers no switch.
  * @param options.isAutomaticLoginSwitchOn - Reads whether a service's automatic login switch is saved on, the stored setting the switch draws whatever the
  *   service list holds, absent on a surface that offers no switch.
  * @param options.listing - The channel listing each row's channel count reads, which a caller already holding one passes.
@@ -341,8 +407,10 @@ function renderServiceRow({ anchored, automaticLogin, channels, idPrefix, info, 
  * @param options.order - The service tags to rank.
  * @returns The list's HTML.
  */
-export function generateServiceList({ idPrefix, isAnchored, isAutomaticLoginSwitchOn, listing = getChannelListing(), offersLogin = false, order }: {
+export function generateServiceList({ idPrefix, isAnchored, isAutomaticLoginSwitchOn, isSeparateProfilesSwitchOn, listing = getChannelListing(),
+  offersLogin = false, order }: {
   readonly idPrefix: string; readonly isAnchored?: (tag: string) => boolean; readonly isAutomaticLoginSwitchOn?: (tag: string) => boolean;
+  readonly isSeparateProfilesSwitchOn?: (tag: string) => boolean;
   readonly listing?: readonly ChannelListingEntry[]; readonly offersLogin?: boolean; readonly order: readonly string[];
 }): Markup {
 
@@ -360,7 +428,7 @@ export function generateServiceList({ idPrefix, isAnchored, isAutomaticLoginSwit
   const ranked = rankChannelWebsite(order);
   const row = (tag: string, rank?: number): Markup => renderServiceRow({ anchored: isAnchored?.(tag),
     automaticLogin: offersAutomaticLogin(tag) ? isAutomaticLoginSwitchOn?.(tag) : undefined, channels: channels.get(tag) ?? 0, idPrefix, info: infoByTag.get(tag),
-    login: offersLogin, rank, tag });
+    login: offersLogin, rank, separateProfiles: offersSeparateProfiles(tag) ? isSeparateProfilesSwitchOn?.(tag) : undefined, tag });
   const rows = ranked.map((tag, index) => row(tag, index + 1));
   const others = Array.from(infoByTag.values()).filter(({ tag }) => !ranked.includes(tag)).map(({ tag }) => row(tag));
 
@@ -632,7 +700,8 @@ export function generateServicesPanel(): Markup {
     // The tab alone anchors services, and only once a list is saved, because a refused anchor would put back a panel holding none of the rows' unsaved changes. The
     // tab alone carries the automatic login switches too, whether or not a list is saved, and a refused switch puts back its boxes alone while none is.
     html("<div class=\"card\">"),
-    generateServiceList({ idPrefix: "services", ...(notSaved ? {} : { isAnchored: isServiceAnchored }), isAutomaticLoginSwitchOn, listing, offersLogin: true, order }),
+    generateServiceList({ idPrefix: "services", ...(notSaved ? {} : { isAnchored: isServiceAnchored }), isAutomaticLoginSwitchOn,
+      isSeparateProfilesSwitchOn: isSeparateProfilesOn, listing, offersLogin: true, order }),
     html("</div>"),
     html("</div>"),
     html("<aside class=\"services-panel-side\" aria-label=\"How this list is used\">"),

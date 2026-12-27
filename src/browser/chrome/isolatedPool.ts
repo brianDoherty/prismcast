@@ -3,7 +3,7 @@
  * isolatedPool.ts: The pool of isolated browsers that lets a service playing one stream per browser play several at once.
  */
 
-import { LOG, formatError, getStreamContext, runOutsideStreamContext } from "../../utils/index.ts";
+import { LOG, extractDomain, formatError, getStreamContext, runOutsideStreamContext } from "../../utils/index.ts";
 import { addIsolatedBrowser, removeIsolatedBrowser } from "./isolatedSet.ts";
 import type { Browser } from "puppeteer-core";
 import type { Clock } from "homebridge-plugin-utils";
@@ -11,29 +11,25 @@ import type { Nullable } from "../../types/index.ts";
 import { StreamLimitError } from "../page/streamLimit.ts";
 import { TimerRegistry } from "homebridge-plugin-utils";
 
-/* DirecTV Stream plays one stream among all the tabs of a Chrome profile, though the account itself allows more. A second stream therefore needs a second profile,
- * and a second profile needs a Chrome of its own. This pool numbers the browsers a DirecTV stream can use from 1. Browser 1 is the shared browser, which PrismCast
- * runs whatever the pool does, and browsers 2 and up are additional Chromes, each on a profile of its own. A profile that is not signed in is made from the shared
- * browser's at the next start, sign-in included, and a person can sign in to one as well.
+/* Some services play one stream among all the tabs of a Chrome profile, though the account itself allows more. A second stream therefore needs a second profile,
+ * and a second profile needs a Chrome of its own. A person turns this on for a service with its Separate Chrome profiles switch on the Services tab.
  *
- * Only as many Chromes run as are needed, plus one. A stream takes a browser that is already running, and as it does the next signed-in browser is launched, so the
- * tune after it finds a warm one. With nothing playing, the shared browser is that warm one and no additional browser runs. An additional browser nothing uses is
- * closed after IDLE_CLOSE_MS, unless it is the one being kept warm.
+ * The browsers a stream can use are numbered from 1. Browser 1 is the shared browser, which PrismCast runs whatever the pool does, and browsers 2 and up are
+ * additional Chromes, each on a profile of its own, as many as Max Concurrent Streams allows. A browser plays one stream of each such service at a time, and a
+ * stream of any other service, and of every service whose switch is off, goes to the shared browser through the accessor its caller hands in.
  *
- * A profile that is never opened would let its sign-in lapse, so each one is opened about once a day: the check loads the service's guide, reads whether the
- * profile is still signed in, and moves its session cookies' expiry on. A browser is offered to streams only while its last check read it signed in.
+ * Only as many Chromes run as are needed, plus one. A stream takes a browser that is already running, and as it does the next one is launched, so the tune after it
+ * finds a warm one. With nothing playing, the shared browser is that warm one and no additional browser runs. An additional browser nothing uses is closed after
+ * IDLE_CLOSE_MS, unless it is the one being kept warm.
  *
- * A profile that is not signed in is repaired from one that is: with both closed, the signed-in profile is copied over it, and a check reads the copy before any
- * stream uses it. The shared browser's profile is never copied while PrismCast runs, because that browser is always open.
- *
- * Every stream of any other service, and every stream while the setting is off, goes to the shared browser through the accessor its caller hands in.
+ * One sign-in serves them all, because the additional profiles are copies. A profile that lacks a service's sign-in is copied from an additional one that has it
+ * while both are closed. When none has it, the shared browser's own profile is the source, which can be copied only between two of its launches, so the pool asks
+ * for its relaunch, which waits for a quiet moment, and copies as that launch begins. Each copy is checked before a stream uses it, by the guide read that proves
+ * any login, and again about once a day, which keeps its sign-in in use and its session cookies from expiring.
  */
 
-// The host whose streams are isolated, which its subdomains share.
-const ISOLATED_DOMAIN = "directv.com";
-
-// The service's name as its errors carry it.
-const ISOLATED_LABEL = "DirecTV Stream";
+// The most browsers a service may use, whatever Max Concurrent Streams allows, since each one is a profile on disk and a daily check.
+export const MAX_BROWSERS = 10;
 
 // How long an additional browser stays open with nothing using it.
 export const IDLE_CLOSE_MS = 2 * 60 * 1000;
@@ -44,13 +40,16 @@ export const CHECK_INTERVAL_MS = 20 * 60 * 60 * 1000;
 // How long the pool waits before it checks again a profile whose check reached no answer.
 export const CHECK_RETRY_MS = 60 * 60 * 1000;
 
-// How long the pool waits before it tries again to repair a profile's sign-in.
+// How long the pool waits before it tries again to repair a profile's sign-in from another's.
 export const REPAIR_RETRY_MS = 60 * 60 * 1000;
+
+// How long the pool waits before it asks for another copy of the shared browser's profile, unless a person signs in meanwhile.
+export const SHARED_COPY_RETRY_MS = 24 * 60 * 60 * 1000;
 
 // The wait before the next browser is launched once a stream takes one, which leaves the machine to the tune that is under way.
 export const SPARE_DELAY_MS = 3000;
 
-// How often the pool looks for a browser to close, to launch or to check.
+// How often the pool looks for a browser to close, to launch, to check or to repair.
 export const TICK_MS = 60 * 1000;
 
 const SPARE_KEY = "spare";
@@ -62,7 +61,7 @@ const TICK_KEY = "tick";
 export type IsolatedSignIn = "in" | "out" | "unknown";
 
 /**
- * What the pool keeps across restarts about one additional browser.
+ * What the pool keeps across restarts about one service's sign-in in one additional browser.
  */
 export interface IsolatedRecord {
 
@@ -71,6 +70,11 @@ export interface IsolatedRecord {
 
   readonly signedIn: boolean;
 }
+
+/**
+ * The records, by browser number and then by service tag.
+ */
+export type IsolatedRecords = Map<number, Map<string, IsolatedRecord>>;
 
 /**
  * The part of a registered stream the pool reads.
@@ -91,29 +95,55 @@ export interface IsolatedPoolPorts {
   // Moves a running browser's session cookies' expiry on. It never rejects.
   readonly carryCookies: (browser: Browser) => Promise<void>;
 
-  // Reads whether a browser's profile is signed in, ending early once the signal fires. It never rejects.
-  readonly checkSignIn: (browser: Browser, signal: AbortSignal) => Promise<IsolatedSignIn>;
+  // Reads whether a browser's profile is signed in to a service, ending early once the signal fires. It never rejects.
+  readonly checkSignIn: (browser: Browser, service: string, signal: AbortSignal) => Promise<IsolatedSignIn>;
 
   readonly clock: Clock;
-
-  // Replaces the second browser's profile with a copy of the first's, neither being open. It runs to its end before anything else does, and throws when it fails.
-  readonly copyProfile: (from: number, to: number) => void;
 
   // Closes a browser this pool launched.
   readonly close: (browser: Browser, number: number) => Promise<void>;
 
+  // Replaces the second browser's profile with a copy of the first's, neither being open. It runs to its end before anything else does, and throws when it fails.
+  readonly copyProfile: (from: number, to: number) => void;
+
   readonly getSharedBrowser: () => Nullable<Browser>;
   readonly getStreams: () => readonly PoolStream[];
   readonly isLoginOnScreen: () => boolean;
+
+  // Reads whether the shared browser is known to need a login to a service.
+  readonly isSharedSignedOut: (service: string) => boolean;
+
   readonly isShuttingDown: () => boolean;
 
   // Launches the browser of a number and resolves once it has proven it can capture.
   readonly launch: (number: number, events: { readonly onDisconnect: () => void; readonly onImpaired: (reason: string) => void }) => Promise<Browser>;
 
-  readonly loadRecords: () => ReadonlyMap<number, IsolatedRecord>;
-  readonly readSettings: () => { readonly enabled: boolean; readonly max: number };
-  readonly saveRecords: (records: ReadonlyMap<number, IsolatedRecord>) => void;
+  readonly loadRecords: () => IsolatedRecords;
+
+  // The most streams PrismCast plays at once, and the tags of the services whose switch is on.
+  readonly readSettings: () => { readonly max: number; readonly services: readonly string[] };
+
+  readonly saveRecords: (records: IsolatedRecords) => void;
+
+  // A service's name, for the log and the errors.
+  readonly serviceName: (service: string) => string;
+
+  // The tag of the service a domain belongs to, or null for none the pool could isolate.
+  readonly serviceOf: (domain: string) => Nullable<string>;
+
   readonly terminateStream: (stream: PoolStream, reason: string) => void;
+}
+
+/**
+ * Where a service's browsers stand, for the Services tab.
+ */
+export interface IsolatedServiceStatus {
+
+  // How many streams of the service can play at once now.
+  readonly ready: number;
+
+  // How many can once every browser is set up.
+  readonly total: number;
 }
 
 /**
@@ -121,15 +151,22 @@ export interface IsolatedPoolPorts {
  */
 export interface IsolatedBrowserStatus {
 
-  readonly checkedAt: Nullable<number>;
-  readonly checking: boolean;
   readonly number: number;
   readonly running: boolean;
 
-  // Whether the profile is signed in, or null for the shared browser, whose sign-in the rest of PrismCast tracks.
-  readonly signedIn: Nullable<boolean>;
+  // Each service whose switch is on: whether the profile is signed in to it, null for the shared browser, and the stream of it the browser plays.
+  readonly services: Readonly<Record<string, { readonly checkedAt: Nullable<number>; readonly signedIn: Nullable<boolean>; readonly streamId: Nullable<string> }>>;
+}
 
-  readonly streamId: Nullable<string>;
+// What the pool remembers of one service in one additional browser for this run alone.
+interface ServiceMarks {
+
+  // Whether the next look checks the sign-in at once: a stream failed to tune here, or the profile was just copied.
+  checkSoon: boolean;
+
+  // The monotonic readings before which a check that reached no answer, and a repair, are not tried again.
+  retryCheckAt: number;
+  retryRepairAt: number;
 }
 
 // One additional browser.
@@ -140,9 +177,6 @@ interface Slot {
   // The check under way, with the controller that ends it early.
   check: Nullable<{ readonly controller: AbortController; readonly done: Promise<void> }>;
 
-  // Whether a stream failed to tune here since the last check, so the next check comes at once.
-  checkSoon: boolean;
-
   closing: Nullable<Promise<void>>;
 
   // The monotonic reading from which the browser has had nothing using it, or null while something does.
@@ -152,20 +186,15 @@ interface Slot {
   impaired: boolean;
 
   launching: Nullable<Promise<Browser>>;
-
-  // The monotonic reading before which a check that reached no answer is not tried again.
-  retryCheckAt: number;
-
-  // The monotonic reading before which the profile's sign-in is not repaired again.
-  retryRepairAt: number;
-
+  readonly marks: Map<string, ServiceMarks>;
   readonly number: number;
 }
 
-// The browser a stream holds. A hold lasts from the stream's acquisition until the stream ends or is found playing elsewhere.
+// The browser a stream holds for a service. A hold lasts from the stream's acquisition until the stream ends or is found playing elsewhere.
 interface Hold {
 
   readonly number: number;
+  readonly service: string;
 
   // Whether an establishment of the stream is under way in the browser. A stream runs one there at a time, its retries included.
   tuning: boolean;
@@ -178,43 +207,26 @@ export interface IsolatedPool {
 
   readonly acquire: (url: string, getShared: () => Promise<Browser>) => Promise<Browser>;
   readonly capacity: (domain: string) => Nullable<number>;
-  readonly checkNow: (number: number) => Promise<void>;
   readonly closeAll: () => Promise<void>;
+
+  // Copies the shared browser's profile to each additional one that lacks a sign-in. The shared browser's launch awaits it before it starts Chrome.
+  readonly copySharedProfile: () => Promise<void>;
+
   readonly holdsIsolatedBrowser: (streamId: string) => boolean;
   readonly noteImpaired: (browser: Browser, reason: string) => boolean;
-  readonly requestCheck: (number: number) => void;
-  readonly openForLogin: (number: number) => Promise<Browser>;
+
+  // Lets the next copy of the shared browser's profile come at once, because a person has just signed in.
+  readonly noteSharedLogin: () => void;
+
+  readonly serviceStatus: (service: string) => IsolatedServiceStatus;
   readonly settle: (url: string, established: boolean) => void;
   readonly start: () => void;
   readonly status: () => IsolatedBrowserStatus[];
   readonly stop: () => void;
   readonly tick: () => Promise<void>;
-}
 
-/**
- * Reads whether a URL's streams are isolated.
- * @param url - The URL a stream tunes.
- * @returns True for a DirecTV Stream URL.
- */
-export function isIsolatedUrl(url: string): boolean {
-
-  try {
-
-    return isIsolatedHost(new URL(url).hostname);
-  } catch {
-
-    return false;
-  }
-}
-
-/**
- * Reads whether a host is the isolated service's.
- * @param host - The host or domain.
- * @returns True for DirecTV's domain and its subdomains.
- */
-function isIsolatedHost(host: string): boolean {
-
-  return (host === ISOLATED_DOMAIN) || host.endsWith("." + ISOLATED_DOMAIN);
+  // Whether a relaunch of the shared browser is wanted, so its profile can be copied.
+  readonly wantsSharedCopy: () => boolean;
 }
 
 /**
@@ -225,8 +237,10 @@ function isIsolatedHost(host: string): boolean {
 export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
 
   const holds = new Map<string, Hold>();
-  const records = new Map<number, IsolatedRecord>(ports.loadRecords());
+  const records = ports.loadRecords();
   const slots = new Map<number, Slot>();
+  let sharedCopyAfter = 0;
+  let ticking: Nullable<Promise<void>> = null;
   let timers: Nullable<TimerRegistry> = null;
 
   // Answers the slot of an additional browser, making its entry at the first ask.
@@ -236,26 +250,62 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
 
     if(!slot) {
 
-      slot = { browser: null, check: null, checkSoon: false, closing: null, idleSince: null, impaired: false, launching: null, number, retryCheckAt: 0,
-        retryRepairAt: 0 };
+      slot = { browser: null, check: null, closing: null, idleSince: null, impaired: false, launching: null, marks: new Map(), number };
       slots.set(number, slot);
     }
 
     return slot;
   }
 
-  // The numbers of the additional browsers the settings allow, none while the setting is off.
-  function allowedNumbers(): number[] {
+  function marksOf(number: number, service: string): ServiceMarks {
 
-    const { enabled, max } = ports.readSettings();
+    const { marks } = slotOf(number);
+    let mark = marks.get(service);
 
-    return enabled ? Array.from({ length: Math.max(0, max - 1) }, (_, index) => index + 2) : [];
+    if(!mark) {
+
+      mark = { checkSoon: false, retryCheckAt: 0, retryRepairAt: 0 };
+      marks.set(service, mark);
+    }
+
+    return mark;
   }
 
-  // The numbers of the additional browsers a stream may use: allowed, and signed in when last checked.
-  function usableNumbers(): number[] {
+  const services = (): readonly string[] => ports.readSettings().services;
+  const recordOf = (number: number, service: string): IsolatedRecord | undefined => records.get(number)?.get(service);
+  const isSignedIn = (number: number, service: string): boolean => recordOf(number, service)?.signedIn === true;
 
-    return allowedNumbers().filter((number) => records.get(number)?.signedIn);
+  // The tag of the service a URL's streams are isolated for, or null when its switch is off or it is none the pool could isolate.
+  function serviceOfUrl(url: string): Nullable<string> {
+
+    return serviceOfDomain(extractDomain(url));
+  }
+
+  function serviceOfDomain(domain: string): Nullable<string> {
+
+    const service = ports.serviceOf(domain);
+
+    return ((service !== null) && services().includes(service)) ? service : null;
+  }
+
+  // The numbers of the additional browsers the settings allow, none while every switch is off.
+  function allowedNumbers(): number[] {
+
+    const { max } = ports.readSettings();
+
+    return services().length ? Array.from({ length: Math.max(0, Math.min(max, MAX_BROWSERS) - 1) }, (_, index) => index + 2) : [];
+  }
+
+  // The numbers of the additional browsers a service's stream may use: allowed, and signed in when last checked.
+  function usableNumbers(service: string): number[] {
+
+    return allowedNumbers().filter((number) => isSignedIn(number, service));
+  }
+
+  // Each allowed browser with each service whose switch is on.
+  function pairs(): { readonly number: number; readonly service: string }[] {
+
+    return allowedNumbers().flatMap((number) => services().map((service) => ({ number, service })));
   }
 
   // The number of the browser a page is in, or null for one the pool does not know.
@@ -269,32 +319,37 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
     return [...slots.values()].find((slot) => slot.browser === browser)?.number ?? null;
   }
 
-  // Answers the number of the browser an established stream plays the service in, or null when it plays none of its streams or plays them elsewhere.
-  function playingIn(stream: PoolStream): Nullable<number> {
+  // Answers the browser an established stream plays a service in, or null when it plays none of the isolated ones or its page is gone.
+  function playingIn(stream: PoolStream): Nullable<Pick<Hold, "number" | "service">> {
 
-    if(!stream.page || stream.page.isClosed() || !isIsolatedUrl(stream.url)) {
+    const service = serviceOfUrl(stream.url);
+
+    if((service === null) || !stream.page || stream.page.isClosed()) {
 
       return null;
     }
 
-    return numberOf(stream.page.browser());
+    const number = numberOf(stream.page.browser());
+
+    return (number === null) ? null : { number, service };
   }
 
-  /* Reads which browsers hold a stream, dropping the holds that have ended. A hold stands while its stream is registered and is tuning, has no open page yet, or
-   * plays in the browser it holds, so a stream that moved to another service gives its browser up. A stream that plays the service with no hold, begun before the
-   * setting was turned on, counts as well.
+  /* Reads which browsers hold a stream of which service, dropping the holds that have ended. A hold stands while its stream is registered and is tuning, has no open
+   * page yet, or plays in the browser it holds, so a stream that moved to another service gives its browser up. A stream that plays a service with no hold, begun
+   * before its switch was turned on, counts as well.
    */
-  function readHeld(exceptStream?: string): Map<number, string> {
+  function readHolds(exceptStream?: string): { readonly number: number; readonly service: string; readonly streamId: string }[] {
 
     const streams = new Map(ports.getStreams().map((stream) => [ stream.streamIdStr, stream ]));
-    const held = new Map<number, string>();
+    const held = [];
 
     for(const [ streamId, hold ] of holds) {
 
       const stream = streams.get(streamId);
       const open = !!stream?.page && !stream.page.isClosed();
+      const playing = (stream && open) ? playingIn(stream) : null;
 
-      if(!stream || (!hold.tuning && open && (playingIn(stream) !== hold.number))) {
+      if(!stream || (!hold.tuning && open && ((playing?.number !== hold.number) || (playing.service !== hold.service)))) {
 
         holds.delete(streamId);
 
@@ -303,27 +358,62 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
 
       if(streamId !== exceptStream) {
 
-        held.set(hold.number, streamId);
+        held.push({ number: hold.number, service: hold.service, streamId });
       }
     }
 
     for(const stream of streams.values()) {
 
-      const number = holds.has(stream.streamIdStr) ? null : playingIn(stream);
+      const playing = holds.has(stream.streamIdStr) ? null : playingIn(stream);
 
-      if((number !== null) && (stream.streamIdStr !== exceptStream) && !held.has(number)) {
+      if(playing && (stream.streamIdStr !== exceptStream)) {
 
-        held.set(number, stream.streamIdStr);
+        held.push({ ...playing, streamId: stream.streamIdStr });
       }
     }
 
     return held;
   }
 
-  function saveRecord(number: number, signedIn: boolean): void {
+  // The browsers holding a stream of one service.
+  function readHeld(service: string, exceptStream?: string): Set<number> {
 
-    records.set(number, { checkedAt: ports.clock.now(), signedIn });
+    return new Set(readHolds(exceptStream).filter((hold) => hold.service === service).map(({ number }) => number));
+  }
+
+  // The browsers holding a stream of any service.
+  function readBusy(): Set<number> {
+
+    return new Set(readHolds().map(({ number }) => number));
+  }
+
+  // Whether something is using, opening, closing or checking an additional browser, so its profile is not the pool's to move.
+  function isOccupied(slot: Slot): boolean {
+
+    return (slot.check !== null) || (slot.closing !== null) || (slot.launching !== null) || readBusy().has(slot.number);
+  }
+
+  const isWarm = (slot: Slot): boolean => !!slot.browser?.connected && !slot.impaired;
+
+  function saveRecord(number: number, service: string, signedIn: boolean): void {
+
+    const byService = records.get(number) ?? new Map<string, IsolatedRecord>();
+
+    byService.set(service, { checkedAt: ports.clock.now(), signedIn });
+    records.set(number, byService);
     ports.saveRecords(records);
+  }
+
+  // Marks a just-copied profile: what was read of the one before it no longer holds, so no stream uses it until each service's check reads it signed in.
+  function noteCopied(number: number): void {
+
+    records.delete(number);
+    ports.saveRecords(records);
+
+    for(const service of services()) {
+
+      marksOf(number, service).checkSoon = true;
+    }
   }
 
   // Closes an additional browser, joining a close under way. A launch in flight is waited out first, so no Chrome is left behind.
@@ -354,7 +444,7 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
         await ports.close(browser, slot.number);
       } catch(error) {
 
-        LOG.warn("DirecTV browser %d could not be closed cleanly: %s.", slot.number, formatError(error));
+        LOG.warn("Browser %d could not be closed cleanly: %s.", slot.number, formatError(error));
       }
     };
 
@@ -383,9 +473,8 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
 
     const run = async (): Promise<Browser> => {
 
-      // A close waits on the launch in flight, so the close is read before this launch is recorded as one.
       const events = { onDisconnect: (): void => { handleDisconnect(slot); }, onImpaired: (reason: string): void => { markImpaired(slot, reason); } };
-      const elapsed = ports.clock.monotonic();
+      const startedAt = ports.clock.monotonic();
 
       let browser: Browser;
 
@@ -395,7 +484,7 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
       } catch(error) {
 
         // The first launch on a new profile can fail its readiness check while Chrome is still setting the profile up, and the next one passes.
-        LOG.warn("DirecTV browser %d did not start: %s. Trying once more.", slot.number, formatError(error));
+        LOG.warn("Browser %d did not start: %s. Trying once more.", slot.number, formatError(error));
 
         browser = await ports.launch(slot.number, events);
       }
@@ -403,11 +492,12 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
       slot.browser = browser;
       slot.idleSince = null;
       addIsolatedBrowser(browser);
-      LOG.info("DirecTV browser %d is ready. Started in %ss.", slot.number, ((ports.clock.monotonic() - elapsed) / 1000).toFixed(1));
+      LOG.info("Browser %d is ready. Started in %ss.", slot.number, ((ports.clock.monotonic() - startedAt) / 1000).toFixed(1));
 
       return browser;
     };
 
+    // A close under way, or the close of an impaired browser, ends before the launch begins, since both want the profile.
     const settled = slot.closing ?? (slot.browser ? closeSlot(slot) : Promise.resolve());
 
     slot.launching = runOutsideStreamContext(async () => settled.then(run)).finally(() => { slot.launching = null; });
@@ -420,7 +510,7 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
     if(slot.browser && !slot.impaired) {
 
       slot.impaired = true;
-      LOG.warn("DirecTV browser %d can no longer start captures (%s). It is relaunched before its next use.", slot.number, reason);
+      LOG.warn("Browser %d can no longer start captures (%s). It is relaunched before its next use.", slot.number, reason);
     }
   }
 
@@ -434,8 +524,8 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
       return;
     }
 
-    const streamId = readHeld().get(slot.number);
-    const stream = ports.getStreams().find((entry) => entry.streamIdStr === streamId);
+    const lost = new Set(readHolds().filter(({ number }) => number === slot.number).map(({ streamId }) => streamId));
+    const streams = ports.getStreams().filter((stream) => lost.has(stream.streamIdStr));
 
     slot.browser = null;
     slot.idleSince = null;
@@ -447,46 +537,46 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
       return;
     }
 
-    LOG.error("DirecTV browser %d disconnected unexpectedly.", slot.number);
+    LOG.error("Browser %d disconnected unexpectedly.", slot.number);
 
-    if(stream) {
+    for(const stream of streams) {
 
       holds.delete(stream.streamIdStr);
       ports.terminateStream(stream, "Chrome disconnect");
     }
   }
 
-  /* Launches the next signed-in browser when every running one holds a stream. The shared browser counts as running throughout, because PrismCast relaunches it
-   * whenever it goes away.
+  /* Launches the next browser of each service whose running ones all hold a stream of it. The shared browser counts as running throughout, because PrismCast
+   * relaunches it whenever it goes away.
    */
   async function ensureSpare(): Promise<void> {
 
-    const held = readHeld();
+    for(const service of services()) {
 
-    if(ports.isShuttingDown() || !held.has(1)) {
+      const held = readHeld(service);
 
-      return;
-    }
+      if(ports.isShuttingDown() || !held.has(1)) {
 
-    const free = usableNumbers().filter((number) => !held.has(number)).map(slotOf);
+        continue;
+      }
 
-    if(!free.length || free.some((slot) => (slot.launching !== null) || (slot.browser?.connected && !slot.impaired))) {
+      const free = usableNumbers(service).filter((number) => !held.has(number)).map(slotOf);
+      const [next] = free;
 
-      return;
-    }
+      if(!next || free.some((slot) => (slot.launching !== null) || isWarm(slot))) {
 
-    const [next] = free;
+        continue;
+      }
 
-    if(next) {
-
-      LOG.debug("browser:lifecycle", "Starting DirecTV browser %d to keep one warm.", next.number);
+      LOG.debug("browser:lifecycle", "Starting browser %d to keep one warm for %s.", next.number, ports.serviceName(service));
 
       try {
 
+        // eslint-disable-next-line no-await-in-loop -- A browser one service's spare opens may serve the next service as well, so the next looks once it is ready.
         await openSlot(next);
       } catch(error) {
 
-        LOG.warn("DirecTV browser %d could not be started ahead of its use: %s.", next.number, formatError(error));
+        LOG.warn("Browser %d could not be started ahead of its use: %s.", next.number, formatError(error));
       }
     }
   }
@@ -506,8 +596,9 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
   async function acquire(url: string, getShared: () => Promise<Browser>): Promise<Browser> {
 
     const streamId = getStreamContext()?.streamId;
+    const service = serviceOfUrl(url);
 
-    if(!streamId || !ports.readSettings().enabled || !isIsolatedUrl(url)) {
+    if(!streamId || (service === null)) {
 
       return getShared();
     }
@@ -519,11 +610,24 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
     for(;;) {
 
       // From here to the hold's record nothing yields, so two tunes starting together never take the same browser.
-      const held = readHeld(streamId);
-      const existing = holds.get(streamId);
-      const isWarm = (number: number): boolean => (number === 1) || !!(slotOf(number).browser?.connected && !slotOf(number).impaired);
-      const rank = (number: number): number => (isWarm(number) ? 0 : (slotOf(number).launching ? 1 : 2)) + ((number > 1) && slotOf(number).check ? 3 : 0);
-      const candidates = [ 1, ...usableNumbers() ].filter((number) => !held.has(number) && !tried.has(number)).sort((a, b) => (rank(a) - rank(b)) || (a - b));
+      const held = readHeld(service, streamId);
+      const current = holds.get(streamId);
+      const existing = (current?.service === service) ? current : undefined;
+
+      // The shared browser and a warm one come first, then one that is launching, then a closed one, each ahead of one whose sign-in is being checked.
+      const rank = (number: number): number => {
+
+        if(number === 1) {
+
+          return 0;
+        }
+
+        const slot = slotOf(number);
+
+        return (isWarm(slot) ? 0 : (slot.launching ? 1 : 2)) + (slot.check ? 3 : 0);
+      };
+
+      const candidates = [ 1, ...usableNumbers(service) ].filter((number) => !held.has(number) && !tried.has(number)).sort((a, b) => (rank(a) - rank(b)) || (a - b));
 
       // A stream that already holds a browser keeps it, because its own open tab there is what would stop it from playing in that browser beside another's.
       const number = (existing && candidates.includes(existing.number)) ? existing.number : candidates[0];
@@ -538,10 +642,10 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
           throw failure;
         }
 
-        throw new StreamLimitError(ISOLATED_LABEL);
+        throw new StreamLimitError(ports.serviceName(service));
       }
 
-      const hold: Hold = (existing?.number === number) ? existing : { number, tuning: true };
+      const hold: Hold = (existing?.number === number) ? existing : { number, service, tuning: true };
 
       hold.tuning = true;
       holds.set(streamId, hold);
@@ -564,7 +668,7 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
 
         const browser = await openSlot(slot);
 
-        LOG.debug("streaming:setup", "Using DirecTV browser %d.", number);
+        LOG.debug("streaming:setup", "Using browser %d.", number);
         requestSpare();
 
         return browser;
@@ -591,7 +695,12 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
     const streamId = getStreamContext()?.streamId;
     const hold = streamId ? holds.get(streamId) : undefined;
 
-    if(!streamId || !hold || !isIsolatedUrl(url)) {
+    if(!streamId || !hold) {
+
+      return;
+    }
+
+    if(serviceOfUrl(url) !== hold.service) {
 
       return;
     }
@@ -605,7 +714,7 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
 
     const stream = ports.getStreams().find((entry) => entry.streamIdStr === streamId);
 
-    if(stream && (playingIn(stream) === hold.number)) {
+    if(stream && (playingIn(stream)?.number === hold.number)) {
 
       return;
     }
@@ -614,22 +723,23 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
 
     if(hold.number > 1) {
 
-      slotOf(hold.number).checkSoon = true;
+      marksOf(hold.number, hold.service).checkSoon = true;
     }
   }
 
-  // Checks one profile's sign-in, launching its browser when it is not running.
-  async function check(slot: Slot): Promise<void> {
+  // Checks one profile's sign-in to one service, launching its browser when it is not running.
+  async function check(slot: Slot, service: string): Promise<void> {
 
     if(slot.check) {
 
       return slot.check.done;
     }
 
-    slot.checkSoon = false;
-
+    const mark = marksOf(slot.number, service);
+    const name = ports.serviceName(service);
     const controller = new AbortController();
-    const wasRunning = !!slot.browser?.connected;
+
+    mark.checkSoon = false;
 
     const run = async (): Promise<void> => {
 
@@ -641,7 +751,7 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
 
         if(!controller.signal.aborted) {
 
-          answer = await ports.checkSignIn(browser, controller.signal);
+          answer = await ports.checkSignIn(browser, service, controller.signal);
         }
 
         if(answer === "in") {
@@ -650,31 +760,39 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
         }
       } catch(error) {
 
-        LOG.debug("browser:lifecycle", "DirecTV browser %d could not be checked: %s.", slot.number, formatError(error));
+        LOG.debug("browser:lifecycle", "Browser %d could not be checked: %s.", slot.number, formatError(error));
       }
 
       if(controller.signal.aborted) {
+
+        // A check a stream ended is owed still.
+        mark.checkSoon = !isSignedIn(slot.number, service);
 
         return;
       }
 
       if(answer === "unknown") {
 
-        slot.retryCheckAt = ports.clock.monotonic() + CHECK_RETRY_MS;
-        LOG.debug("browser:lifecycle", "The sign-in of DirecTV browser %d could not be read. It is tried again later.", slot.number);
+        mark.checkSoon = !isSignedIn(slot.number, service);
+        mark.retryCheckAt = ports.clock.monotonic() + CHECK_RETRY_MS;
+        LOG.debug("browser:lifecycle", "Browser %d's %s sign-in could not be read. It is tried again later.", slot.number, name);
+
+        return;
+      }
+
+      const before = recordOf(slot.number, service)?.signedIn;
+
+      saveRecord(slot.number, service, answer === "in");
+
+      if(answer === "in") {
+
+        LOG.info("Browser %d is signed in to %s.", slot.number, name);
+      } else if(before === true) {
+
+        LOG.warn("Browser %d is signed out of %s, so no %s stream uses it until it is signed in again.", slot.number, name, name);
       } else {
 
-        const before = records.get(slot.number)?.signedIn;
-
-        saveRecord(slot.number, answer === "in");
-
-        if(answer === "in") {
-
-          LOG.info("DirecTV browser %d is signed in.", slot.number);
-        } else if(before !== false) {
-
-          LOG.warn("DirecTV browser %d is signed out, so no stream uses it until it is signed in again.", slot.number);
-        }
+        LOG.debug("browser:lifecycle", "Browser %d is not signed in to %s.", slot.number, name);
       }
     };
 
@@ -682,88 +800,65 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
 
     slot.check = { controller, done };
     await done;
-
-    // A browser launched for the check alone closes once it is done, unless a stream took it meanwhile, and that close commits the cookies the check moved on.
-    if(!wasRunning && !readHeld().has(slot.number) && !readHeld().has(1) && !ports.isLoginOnScreen()) {
-
-      await closeSlot(slot);
-    }
   }
 
-  async function tick(): Promise<void> {
-
-    if(ports.isShuttingDown()) {
-
-      return;
-    }
+  // Checks the sign-ins that are due, one at a time, the ones read longest ago first. A browser opened for its checks alone closes once they are done.
+  async function checkSignIns(): Promise<void> {
 
     const now = ports.clock.monotonic();
-    const held = readHeld();
-    const allowed = new Set(allowedNumbers());
-    const usable = new Set(usableNumbers());
-    const closes: Promise<void>[] = [];
+    const lastCheck = ({ number, service }: { readonly number: number; readonly service: string }): number => recordOf(number, service)?.checkedAt ?? 0;
+    const due = pairs().filter((pair) => {
 
-    // A sign-in on screen may be in any of the browsers, so nothing closes or opens beneath it.
-    if(ports.isLoginOnScreen()) {
+      const mark = marksOf(pair.number, pair.service);
 
-      return;
-    }
+      return (mark.retryCheckAt <= now) && (mark.checkSoon || (isSignedIn(pair.number, pair.service) &&
+        ((ports.clock.now() - lastCheck(pair)) >= CHECK_INTERVAL_MS)));
+    }).sort((a, b) => lastCheck(a) - lastCheck(b));
 
-    const idle = [...slots.values()].filter((slot) => slot.browser && !held.has(slot.number) && !slot.check && !slot.launching && !slot.closing);
+    /* eslint-disable no-await-in-loop -- One check at a time is the point, so the checks never open several browsers together. */
+    for(const { number, service } of due) {
 
-    for(const slot of slots.values()) {
+      const slot = slotOf(number);
 
-      if(held.has(slot.number)) {
-
-        slot.idleSince = null;
-      }
-    }
-
-    // The one kept warm: the shared browser while it is free, and otherwise the lowest-numbered idle one a stream could use.
-    const warm = held.has(1) ? idle.filter((slot) => usable.has(slot.number) && !slot.impaired).sort((a, b) => a.number - b.number)[0] : undefined;
-
-    for(const slot of idle) {
-
-      slot.idleSince ??= now;
-
-      if(!allowed.has(slot.number) || slot.impaired || ((slot !== warm) && ((now - slot.idleSince) >= IDLE_CLOSE_MS))) {
-
-        LOG.debug("browser:lifecycle", "Closing DirecTV browser %d, which nothing is using.", slot.number);
-        closes.push(closeSlot(slot));
-      }
-    }
-
-    await Promise.all(closes);
-    await ensureSpare();
-
-    // One profile is checked at a time, the one whose last check is oldest first. A profile not known to be signed in is checked only when asked for.
-    const lastCheck = (number: number): number => records.get(number)?.checkedAt ?? 0;
-    const due = [...allowed].filter((number) => slotOf(number).checkSoon || (usable.has(number) && (slotOf(number).retryCheckAt <= now) &&
-      ((ports.clock.now() - lastCheck(number)) >= CHECK_INTERVAL_MS))).sort((a, b) => lastCheck(a) - lastCheck(b));
-
-    for(const number of due) {
-
-      if(readHeld().has(number) || ports.isLoginOnScreen() || ports.isShuttingDown() || [...slots.values()].some((slot) => slot.check)) {
+      if(readHeld(service).has(number) || slot.check || ports.isLoginOnScreen() || ports.isShuttingDown()) {
 
         continue;
       }
 
-      // eslint-disable-next-line no-await-in-loop -- One check at a time is the point, so the checks never open several browsers together.
-      await check(slotOf(number));
-    }
+      const wasRunning = isWarm(slot);
 
-    await repairSignIns();
+      await check(slot, service);
+
+      // The close commits the cookies the check moved on. A browser a stream took meanwhile, or one that may serve as the warm one, stays.
+      if(!wasRunning && !readBusy().has(number) && !readBusy().has(1)) {
+
+        await closeSlot(slot);
+      }
+    }
+    /* eslint-enable no-await-in-loop */
   }
 
-  // Copies a signed-in profile over each one that is not, one at a time, and checks the copy.
+  // Copies a signed-in profile over each one that lacks a sign-in, one at a time, and checks the copy.
   async function repairSignIns(): Promise<void> {
 
-    for(const number of allowedNumbers()) {
+    for(const { number, service } of pairs()) {
 
       const slot = slotOf(number);
-      const isBusy = (entry: Slot): boolean => !!(entry.check ?? entry.closing ?? entry.launching) || readHeld().has(entry.number);
+      const mark = marksOf(number, service);
 
-      if(records.get(number)?.signedIn || isBusy(slot) || (slot.retryRepairAt > ports.clock.monotonic()) || ports.isLoginOnScreen() || ports.isShuttingDown()) {
+      if(isSignedIn(number, service) || mark.checkSoon || isOccupied(slot) || (mark.retryRepairAt > ports.clock.monotonic()) || ports.isLoginOnScreen() ||
+        ports.isShuttingDown()) {
+
+        continue;
+      }
+
+      // A copy replaces the whole profile, so its source has the sign-in that is missing and every one the profile already holds.
+      const needed = services().filter((entry) => (entry === service) || isSignedIn(number, entry));
+      const findSource = (): Slot | undefined => usableNumbers(service).filter((entry) => needed.every((tag) => isSignedIn(entry, tag))).map(slotOf)
+        .filter((entry) => !entry.browser && !isOccupied(entry))
+        .sort((a, b) => (recordOf(b.number, service)?.checkedAt ?? 0) - (recordOf(a.number, service)?.checkedAt ?? 0))[0];
+
+      if(!findSource()) {
 
         continue;
       }
@@ -771,63 +866,178 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
       // eslint-disable-next-line no-await-in-loop -- One repair at a time, so a profile is never both a copy's source and its target.
       await closeSlot(slot);
 
-      // The most recently checked of the closed, signed-in profiles, read after the close and copied with nothing yielding between, so no browser opens on it.
-      const source = usableNumbers().map(slotOf).filter((entry) => !entry.browser && !isBusy(entry))
-        .sort((a, b) => (records.get(b.number)?.checkedAt ?? 0) - (records.get(a.number)?.checkedAt ?? 0))[0];
+      // The source is read again after the close, and copied with nothing yielding between, so no browser opens on either profile.
+      const source = findSource();
 
-      if(!source || isBusy(slot) || slot.browser) {
+      if(!source || isOccupied(slot) || slot.browser) {
 
         continue;
       }
 
-      slot.retryRepairAt = ports.clock.monotonic() + REPAIR_RETRY_MS;
+      mark.retryRepairAt = ports.clock.monotonic() + REPAIR_RETRY_MS;
 
       try {
 
         ports.copyProfile(source.number, number);
       } catch(error) {
 
-        LOG.warn("The sign-in of DirecTV browser %d could not be copied from browser %d: %s.", number, source.number, formatError(error));
+        LOG.warn("Browser %d's profile could not be copied to browser %d: %s.", source.number, number, formatError(error));
 
         continue;
       }
 
-      LOG.info("Copied the sign-in of DirecTV browser %d to browser %d.", source.number, number);
+      LOG.info("Copied browser %d's sign-in to browser %d.", source.number, number);
+      noteCopied(number);
 
       // eslint-disable-next-line no-await-in-loop -- The copy is read before the next one is made.
-      await check(slot);
+      await checkSignIns();
 
       // A copy that reads signed out puts its source in doubt, so the source is read again.
-      if(records.get(number)?.signedIn === false) {
+      if(recordOf(number, service)?.signedIn === false) {
 
-        source.checkSoon = true;
-        LOG.warn("DirecTV browser %d is still signed out after the copy. Sign in to it from the DirecTV browsers page at /isolated-browsers.", number);
+        marksOf(source.number, service).checkSoon = true;
       }
     }
   }
 
-  function requireAllowed(number: number): Slot {
+  // The services no additional browser is signed in to, and which the shared browser is not known to need a login to.
+  function servicesWithoutSource(): string[] {
 
-    if(!allowedNumbers().includes(number)) {
+    return services().filter((service) => !ports.isSharedSignedOut(service) && !allowedNumbers().some((number) => isSignedIn(number, service) ||
+      marksOf(number, service).checkSoon));
+  }
 
-      throw new Error("There is no DirecTV browser " + String(number) + " to use.");
+  function wantsSharedCopy(): boolean {
+
+    return (allowedNumbers().length > 0) && (ports.clock.monotonic() >= sharedCopyAfter) && (servicesWithoutSource().length > 0);
+  }
+
+  async function copySharedProfile(): Promise<void> {
+
+    // A profile keeps what it has while it is signed in to every service, and one that holds a sign-in the shared browser is known to lack is left to the repair.
+    const targets = allowedNumbers().map(slotOf).filter(({ number }) => services().some((service) => !isSignedIn(number, service) &&
+      !ports.isSharedSignedOut(service)) && !services().some((service) => isSignedIn(number, service) && ports.isSharedSignedOut(service)));
+
+    if(!targets.length || ports.isShuttingDown()) {
+
+      return;
     }
 
-    return slotOf(number);
+    sharedCopyAfter = ports.clock.monotonic() + SHARED_COPY_RETRY_MS;
+
+    let copied = 0;
+
+    for(const slot of targets) {
+
+      if(isOccupied(slot)) {
+
+        continue;
+      }
+
+      // eslint-disable-next-line no-await-in-loop -- Each profile is closed and copied in turn.
+      await closeSlot(slot);
+
+      if(isOccupied(slot) || slot.browser) {
+
+        continue;
+      }
+
+      try {
+
+        ports.copyProfile(1, slot.number);
+        noteCopied(slot.number);
+        copied++;
+      } catch(error) {
+
+        LOG.warn("The shared browser's profile could not be copied to browser %d: %s.", slot.number, formatError(error));
+      }
+    }
+
+    if(copied > 0) {
+
+      LOG.info("Copied PrismCast's Chrome profile for %d additional browser(s). Each is checked before a stream uses it.", copied);
+    }
+  }
+
+  // Runs one look at the pool at a time, since a round of checks can outlast the wait for the next.
+  async function tick(): Promise<void> {
+
+    ticking ??= look().finally(() => { ticking = null; });
+
+    return ticking;
+  }
+
+  async function look(): Promise<void> {
+
+    // A sign-in on screen is in the shared browser, whose profile the additional ones may be about to copy, so nothing opens or closes beside it.
+    if(ports.isShuttingDown() || ports.isLoginOnScreen()) {
+
+      return;
+    }
+
+    const now = ports.clock.monotonic();
+    const allowed = new Set(allowedNumbers());
+    const busy = readBusy();
+
+    // The ones kept warm: for each service whose stream holds the shared browser, the lowest-numbered idle one a stream of it could use.
+    const warm = new Set(services().flatMap((service) => {
+
+      const held = readHeld(service);
+
+      return held.has(1) ? usableNumbers(service).filter((number) => !held.has(number) && isWarm(slotOf(number))).slice(0, 1) : [];
+    }));
+
+    const closes: Promise<void>[] = [];
+
+    for(const slot of slots.values()) {
+
+      if(!slot.browser || busy.has(slot.number)) {
+
+        slot.idleSince = null;
+
+        continue;
+      }
+
+      if(isOccupied(slot)) {
+
+        continue;
+      }
+
+      slot.idleSince ??= now;
+
+      if(!allowed.has(slot.number) || slot.impaired || (!warm.has(slot.number) && ((now - slot.idleSince) >= IDLE_CLOSE_MS))) {
+
+        LOG.debug("browser:lifecycle", "Closing browser %d, which nothing is using.", slot.number);
+        closes.push(closeSlot(slot));
+      }
+    }
+
+    await Promise.all(closes);
+    await ensureSpare();
+    await checkSignIns();
+    await repairSignIns();
+  }
+
+  function stop(): void {
+
+    timers?.dispose();
+    timers = null;
   }
 
   return {
 
     acquire,
 
-    capacity: (domain: string): Nullable<number> => ((ports.readSettings().enabled && isIsolatedHost(domain)) ? (1 + usableNumbers().length) : null),
+    capacity: (domain: string): Nullable<number> => {
 
-    checkNow: async (number: number): Promise<void> => check(requireAllowed(number)),
+      const service = serviceOfDomain(domain);
+
+      return (service === null) ? null : (1 + usableNumbers(service).length);
+    },
 
     closeAll: async (): Promise<void> => {
 
-      timers?.dispose();
-      timers = null;
+      stop();
 
       for(const slot of slots.values()) {
 
@@ -838,6 +1048,7 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
       holds.clear();
     },
 
+    copySharedProfile,
     holdsIsolatedBrowser: (streamId: string): boolean => (holds.get(streamId)?.number ?? 1) > 1,
 
     noteImpaired: (browser: Browser, reason: string): boolean => {
@@ -854,22 +1065,9 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
       return true;
     },
 
-    openForLogin: async (number: number): Promise<Browser> => {
+    noteSharedLogin: (): void => { sharedCopyAfter = 0; },
 
-      const slot = requireAllowed(number);
-
-      if(readHeld().has(number)) {
-
-        throw new Error("DirecTV browser " + String(number) + " is playing a stream.");
-      }
-
-      await endCheck(slot);
-      slot.idleSince = null;
-
-      return openSlot(slot);
-    },
-
-    requestCheck: (number: number): void => { slotOf(number).checkSoon = true; },
+    serviceStatus: (service: string): IsolatedServiceStatus => ({ ready: 1 + usableNumbers(service).length, total: 1 + allowedNumbers().length }),
 
     settle,
 
@@ -881,26 +1079,24 @@ export function createIsolatedPool(ports: IsolatedPoolPorts): IsolatedPool {
 
     status: (): IsolatedBrowserStatus[] => {
 
-      const held = readHeld();
+      const held = readHolds();
 
       return [ 1, ...allowedNumbers() ].map((number) => ({
 
-        checkedAt: records.get(number)?.checkedAt ?? null,
-        checking: (number > 1) && !!slotOf(number).check,
         number,
         running: (number === 1) ? !!ports.getSharedBrowser()?.connected : !!slotOf(number).browser?.connected,
-        signedIn: (number === 1) ? null : (records.get(number)?.signedIn ?? false),
-        streamId: held.get(number) ?? null
+        services: Object.fromEntries(services().map((service) => [ service, {
+
+          checkedAt: recordOf(number, service)?.checkedAt ?? null,
+          signedIn: (number === 1) ? null : isSignedIn(number, service),
+          streamId: held.find((hold) => (hold.number === number) && (hold.service === service))?.streamId ?? null
+        } ]))
       }));
     },
 
-    stop: (): void => {
-
-      timers?.dispose();
-      timers = null;
-    },
-
-    tick
+    stop,
+    tick,
+    wantsSharedCopy
   };
 }
 
@@ -926,8 +1122,8 @@ export function getIsolatedPool(): Nullable<IsolatedPool> {
 }
 
 /**
- * Answers the browser a stream's establishment captures in: one of the pool's for a DirecTV stream while isolated browser streams are on, and the shared browser
- * otherwise. The stream is the one whose context the call runs in.
+ * Answers the browser a stream's establishment captures in: one of the pool's for a service whose Separate Chrome profiles switch is on, and the
+ * shared browser otherwise. The stream is the one whose context the call runs in.
  * @param url - The URL the establishment tunes.
  * @param getShared - The shared browser's accessor.
  * @returns The browser to open the capture's tab in.

@@ -388,6 +388,17 @@ export function getProviderForSignIn(id: string): ProviderModule | undefined {
 }
 
 /**
+ * Checks whether a service has a Separate Chrome profiles switch to offer, the one rule the Services tab's rows, the switch's route and the pool read: every
+ * provider, because its guide read is what proves an additional profile signed in.
+ * @param tag - The service tag.
+ * @returns True when the service has the switch.
+ */
+export function offersSeparateProfiles(tag: string): boolean {
+
+  return providersBySignIn.has(tag);
+}
+
+/**
  * Reports whether a provider needs a login: the health store's state of its sign-in record is the flag that it needs login. This is the one rule every
  * provider-keyed read of that flag uses - the channel browser's answer, the discovery-outcome recorder, the deferred re-attempt and the session renewal - so
  * each reads the flag under the record's id.

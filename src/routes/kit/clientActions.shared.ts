@@ -108,6 +108,7 @@ export const ACTIONS = {
   saveAutomaticLogin: "save-automatic-login",
   saveAutomaticRanking: "save-automatic-ranking",
   saveProfile: "save-profile",
+  saveSeparateProfiles: "save-separate-profiles",
   saveServiceAnchor: "save-service-anchor",
   saveServiceOrder: "save-service-order",
   saveServicesPrompt: "save-services-prompt",
