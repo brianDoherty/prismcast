@@ -4131,12 +4131,15 @@ describe("monitorPlaybackHealth: a capture whose sound stops arriving", () => {
    * @param t - The row's test context.
    * @param options - The run's options.
    * @param options.audioAt - When the capture's sound last delivered a frame at the given instant, or null for a sound track that has delivered none.
+   * @param options.lagAt - How far the segments' sound trails their picture at the given instant, in milliseconds. Defaults to none.
    * @param options.segmentDuration - The stream's own segment duration, in seconds. Defaults to two.
    * @param options.totalMs - How long the run lasts.
    * @param options.videoAt - When the capture's picture last delivered a frame at the given instant, the instant itself when absent.
    * @returns The instants the tab was replaced at and the rendered log lines.
    */
-  async function runCapture(t: TestContext, { audioAt, segmentDuration = 2, totalMs, videoAt = (now): number => now }: { audioAt: (now: number) => Nullable<number>;
+  async function runCapture(t: TestContext, { audioAt, lagAt = (): number => 0, segmentDuration = 2, totalMs,
+    videoAt = (now): number => now }: { audioAt: (now: number) => Nullable<number>;
+    lagAt?: (now: number) => number;
     segmentDuration?: number; totalMs: number; videoAt?: (now: number) => number; }): Promise<{ lines: string[]; replacedAt: number[] }> {
 
     const clock = new TestClock();
@@ -4146,12 +4149,16 @@ describe("monitorPlaybackHealth: a capture whose sound stops arriving", () => {
     // The row programs each track's arrivals on the run's own timeline from zero, and the capture stamps them on the clock's monotonic reading, as the muxer does.
     const origin = clock.monotonic();
     const elapsed = (): number => clock.monotonic() - origin;
+    let segmentIndex = 0;
+
+    const segmenter = { getAudioLagMs: (): number => lagAt(elapsed()), getSegmentIndex: (): number => ++segmentIndex,
+      markDiscontinuity: (): void => undefined } as unknown as FMP4SegmenterResult;
     const captureSession = makeCaptureSessionDouble({ lastSampleArrivals: (): { audio: Nullable<number>; video: number } => {
 
       const audio = audioAt(elapsed());
 
       return { audio: (audio === null) ? null : (origin + audio), video: origin + videoAt(elapsed()) };
-    } });
+    }, segmenter });
 
     registerStream(makeRegistryEntry({ id: numericStreamId, identity: { ...makePendingCaptureIdentity(), captureSession } }));
 
@@ -4189,6 +4196,23 @@ describe("monitorPlaybackHealth: a capture whose sound stops arriving", () => {
     assert.ok((replacedAt[0] ?? Infinity) < (4000 + STALL_MS + INTERVAL_MS), "on the first tick past them");
     assert.ok(lines.some((line) => line.startsWith("This stream's capture has delivered no sound for 6 seconds while its picture kept arriving")),
       "the warning says how long the sound has been missing");
+  });
+
+  test("replaces the tab once the segments' sound trails their picture by six seconds though sound frames keep arriving", async (t) => {
+
+    // Every second the picture advances and the sound does not, as a capture whose sound frames never reach a segment reads.
+    const { lines, replacedAt } = await runCapture(t, { audioAt: (now) => now, lagAt: (now) => now, totalMs: 12000 });
+
+    assert.equal(replacedAt.length, 1, "the missing sound was answered by one replacement");
+    assert.ok((replacedAt[0] ?? 0) >= STALL_MS, "no sooner than six seconds of picture without sound");
+    assert.ok(lines.some((line) => line.startsWith("This stream's capture has delivered no sound for")), "the warning says the sound is missing");
+  });
+
+  test("leaves alone a capture whose sound trails by an amount that does not grow", async (t) => {
+
+    const { replacedAt } = await runCapture(t, { audioAt: (now) => now, lagAt: () => 20000, totalMs: 20000 });
+
+    assert.deepEqual(replacedAt, [], "a lag its predecessor left behind replaces nothing");
   });
 
   test("reads a stopped sound at six seconds on one-second and ten-second segments alike", async (t) => {

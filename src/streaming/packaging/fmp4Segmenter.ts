@@ -209,6 +209,10 @@ export interface SessionStats {
  */
 export interface FMP4SegmenterResult {
 
+  // Returns how far the sound's timeline trails the picture's at the latest segment boundary, in milliseconds, and 0 while the two are in step or the picture is the
+  // one behind. Used by the monitor to tell a capture whose segments carry no sound though its sound frames keep arriving. A double may leave it out.
+  getAudioLagMs?: () => number;
+
   // Returns everything a successor segmenter needs to continue this one's sequence, read fresh at the moment of the call. Tab replacement reads it at the instant
   // it splices the new pipeline in, because the index, the timestamps, the session statistics, and the segment history all advance live while the replacement
   // page is being tuned.
@@ -1499,6 +1503,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
 
   return {
 
+    getAudioLagMs: (): number => (state.syncSpreadEpisode?.behind === "audio") ? state.syncSpreadEpisode.latestMs : 0,
     getContinuitySnapshot: (): SegmenterContinuity => ({
 
       initialTrackTimestamps: readTrackTimestamps(),
